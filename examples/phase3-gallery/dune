@@ -1,0 +1,20 @@
+(library
+ (name gallery)
+ (modules gallery)
+ (libraries unix threads.posix ipc ipc_host owebview_scheme jsont))
+
+(rule
+ (targets assets.ml)
+ (deps (source_tree web))
+ (action (with-stdout-to assets.ml (run %{bin:owebview-embed} web))))
+
+(executables
+ (names main gallery_selftest)
+ (modules main gallery_selftest assets)
+ (libraries gallery unix threads.posix ipc ipc_owebview runner_eio owebview owebview.desktop
+  owebview_scheme jsont))
+
+(test
+ (name test_gallery)
+ (modules test_gallery)
+ (libraries gallery unix threads.posix ipc_host owebview_scheme alcotest))

@@ -24,5 +24,19 @@ modules, Wasm streaming, and an 8 MiB `Bigarray` response. The Linux build and
 unit tests run locally; native WebView integration and macOS/Windows builds
 need their respective CI hosts.
 
-Not yet done: Lwt runner, streaming channels, Phase 3 reference app, Phase 4
-bundler/CI template, and Phase 5 OS capability packages.
+`examples/phase3-gallery/` is the first Phase 3 dogfood app. It lists top-level
+image files in a local directory, uses typed IPC on the Eio runner, and fetches
+selected images as raw binary responses. Run it with
+`dune exec ./examples/phase3-gallery/main.exe -- /path/to/images`, set
+`TAURI_LITE_IMAGE_DIR`, or select a directory using **File > Open folder...**
+or the Open folder button. Refresh using the menu or button; individual
+images are capped at 128 MiB. The native folder dialog runs on the GUI thread.
+
+The gallery has catalog unit tests (`dune exec
+./examples/phase3-gallery/test_gallery.exe`) and a self-terminating WebView
+integration test (`dune exec ./examples/phase3-gallery/gallery_selftest.exe`).
+On headless Linux, run the integration test with `WEBKIT_DISABLE_DMABUF_RENDERER=1
+xvfb-run -a`. The dialog and menu interactions still require manual testing.
+
+Not yet done: Lwt runner, streaming channels, Phase 4 bundler, and Phase 5 OS
+capability packages.

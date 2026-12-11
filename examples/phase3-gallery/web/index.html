@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Asset Atlas</title>
+    <link rel="stylesheet" href="/style.css">
+    <script type="module" src="/main.js"></script>
+  </head>
+  <body>
+    <header>
+      <div>
+        <p class="eyebrow">LOCAL IMAGE CATALOG</p>
+        <h1>Asset Atlas</h1>
+        <p id="root" class="muted">Loading catalog…</p>
+      </div>
+      <div class="actions">
+        <input id="filter" type="search" placeholder="Filter images" aria-label="Filter images">
+        <button id="open-folder" type="button">Open folder</button>
+        <button id="refresh" type="button">Refresh</button>
+      </div>
+    </header>
+    <main>
+      <p id="status" role="status" class="muted"></p>
+      <section id="gallery" class="gallery" aria-live="polite"></section>
+    </main>
+    <dialog id="preview">
+      <form method="dialog"><button class="close" aria-label="Close preview">×</button></form>
+      <img id="preview-image" alt="">
+      <p id="preview-label"></p>
+    </dialog>
+  </body>
+</html>

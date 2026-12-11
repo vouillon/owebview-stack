@@ -66,7 +66,7 @@ static bool backend_register(void *view, const char *, ctx_t *c, std::string &er
 static void backend_finish(long request_id, int status, const char *ctype, const char *hdrs,
                            const void *data, size_t len) {
   NSNumber *key = @(request_id);
-  id task = g_pending[key];
+  id<WKURLSchemeTask> task = g_pending[key];
   if (!task) return;
   [[task retain] autorelease];
   [g_pending removeObjectForKey:key];
