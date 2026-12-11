@@ -1,2 +1,8 @@
 (tests (names test_ipc test_router)
+ (modules test_ipc test_router str_find)
  (libraries threads.posix ipc ipc_host runner_threads runner_eio owebview_scheme alcotest jsont jsont.bytesrw))
+
+(executable
+ (name test_ipc_origin)
+ (modules test_ipc_origin)
+ (libraries threads.posix ipc ipc_owebview runner_threads owebview jsont jsont.bytesrw))

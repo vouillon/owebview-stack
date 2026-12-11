@@ -21,7 +21,7 @@ jobs:
         with:
           ocaml-compiler: "5.3"
       - run: opam pin add owebview $OWEBVIEW_GIT --no-action -y
-      - run: opam install -y owebview jsont bytesrw brr eio_main alcotest
+      - run: opam install -y owebview jsont bytesrw brr eio_main alcotest mirage-crypto-rng
       - run: opam exec -- dune build
       # Tier 1: headless unit tests
       - run: opam exec -- dune test
@@ -37,6 +37,17 @@ jobs:
       - name: WebView integration test (macOS)
         if: runner.os == 'macOS'
         run: opam exec -- dune exec examples/scheme-selftest/main.exe
+      - name: IPC untrusted document test (Linux)
+        if: runner.os == 'Linux'
+        env:
+          GDK_BACKEND: x11
+          G_DEBUG: fatal-criticals
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: opam exec -- xvfb-run -a timeout 90 dune exec test/test_ipc_origin.exe
+      - name: IPC untrusted document test (macOS)
+        if: runner.os == 'macOS'
+        run: opam exec -- dune exec test/test_ipc_origin.exe
       - name: Gallery integration test (Linux)
         if: runner.os == 'Linux'
         env:
@@ -76,8 +87,8 @@ jobs:
           echo $d >> $env:GITHUB_PATH
       - run: opam pin add owebview $env:OWEBVIEW_GIT --no-action -y
         shell: pwsh
-      - run: opam install -y owebview jsont bytesrw brr eio_main alcotest
-      - run: opam exec -- dune build ./examples/scheme-selftest/main.exe ./examples/phase3-gallery/main.exe ./examples/phase3-gallery/gallery_selftest.exe ./examples/phase3-gallery/test_gallery.exe
+      - run: opam install -y owebview jsont bytesrw brr eio_main alcotest mirage-crypto-rng
+      - run: opam exec -- dune build ./examples/scheme-selftest/main.exe ./examples/phase3-gallery/main.exe ./examples/phase3-gallery/gallery_selftest.exe ./examples/phase3-gallery/test_gallery.exe ./test/test_ipc_origin.exe
       - run: opam exec -- dune exec examples/phase3-gallery/test_gallery.exe
       - name: WebView integration test
         shell: pwsh
@@ -89,3 +100,8 @@ jobs:
         env:
           WEBVIEW2_USER_DATA_FOLDER: ${{ runner.temp }}\gallery-wv2data
         run: opam exec -- dune exec examples/phase3-gallery/gallery_selftest.exe
+      - name: IPC untrusted document test
+        shell: pwsh
+        env:
+          WEBVIEW2_USER_DATA_FOLDER: ${{ runner.temp }}\ipc-wv2data
+        run: opam exec -- dune exec test/test_ipc_origin.exe

@@ -16,7 +16,7 @@ window.__ocaml_ipc.on('tick', n => out.textContent += 'tick ' + n + "\n");
 let () =
   let w = Webview.create ~debug:true () in
   let runner = Runner_threads.create () in
-  let h = Ipc_owebview.create ~runner w in
+  let h = Ipc_owebview.create ~unsafe_allow_any_origin:true ~runner w in
   Ipc_owebview.handle h greet (fun n ->
       if n = "" then Error "empty name" else Ok ("Hello, " ^ n ^ "!"));
   Webview.set_title w "owebview-ipc demo";

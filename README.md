@@ -3,7 +3,7 @@
 | dir | package | status |
 |---|---|---|
 | `core/` | `owebview-ipc.core` | typed `cmd`/`event`, wire envelopes, router (pure, JS-safe) |
-| `host/` | `owebview-ipc.host` | `Host.Make(W : WEBVIEW)` functor, bootstrap JS, origin gate, safe close |
+| `host/` | `owebview-ipc.host` | `Host.Make(W : WEBVIEW)` functor, guarded bootstrap, capability check, safe close |
 | `client/` | `owebview-ipc.client` | Brr client: `call`, `on` |
 | `runner-threads/` | `owebview-runner-threads` | bounded thread pool |
 | `runner-eio/` | `owebview-runner-eio` | Eio on a background domain, fiber per RPC, cancel on close |
@@ -12,6 +12,22 @@
 `Host.Make` takes any module with `init/bind/return/eval/dispatch`; wire it to
 `owebview` once installed. Router tests run with `dune test`; IPC/runner tests
 use a fake webview and run with `dune exec ./test/test_ipc.exe`.
+
+The host requires an explicit `allowed_origins` list. It generates a random
+per-WebView capability; the document-start bootstrap captures it only in an
+allowed top-level document. Calls without it are rejected.
+`unsafe_allow_any_origin:true` opts out of the
+origin restriction and must only be used with fully trusted content (the
+`minimal-html` example needs it because `set_html` has an opaque origin).
+
+This is a mitigation, **not native sender-origin verification**: stock
+`owebview` does not identify the calling frame. All scripts in an allowed
+document are privileged; same-origin frames may access the top-level bridge.
+Install a navigation guard before loading the page, use a strict CSP, and do
+not load untrusted scripts or frames (the asset router's default CSP blocks
+frames). Navigation must be blocked before it
+happens: pending replies and push events are not protected against delivery to
+a replacement document.
 
 `Scheme.prepare ()` must run before `Webview.create` on macOS. Register the
 router and call `Scheme.guard_navigation` before navigating to `Scheme.origin`;

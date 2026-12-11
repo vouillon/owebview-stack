@@ -1,5 +1,41 @@
-const r = { esm: false, wasm: false, len: 0, sum: 0, csp: false, blob_image: false, err: "" };
+const r = { esm: false, wasm: false, len: 0, sum: 0, csp: false, blob_image: false,
+  spoof_blocked: false, frame_blocked: false, frame_sent: false, frame_denied: false, err: "" };
 try {
+  const forged = await window.__ocaml_ipc_call(JSON.stringify({
+    id: 999, cmd: "test.protected", arg: null, origin: location.origin
+  }));
+  r.spoof_blocked = forged.status === "proto_err" && forged.message === "unauthorized";
+  const iframe = document.createElement("iframe");
+  iframe.sandbox = "allow-scripts";
+  iframe.src = "/attacker.html?origin=" + encodeURIComponent(location.origin);
+  const previousReply = window.__webview__.onReply;
+  let frameReply;
+  window.__webview__.onReply = function(id, status, result) {
+    if (id === "frame-forgery") {
+      frameReply = { status, result: JSON.parse(result) };
+      return;
+    }
+    return previousReply.call(this, id, status, result);
+  };
+  const frameMessage = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("frame probe timeout")), 10000);
+    window.addEventListener("message", function onMessage(event) {
+      if (event.source !== iframe.contentWindow || event.data?.kind !== "frame-probe") return;
+      clearTimeout(timer);
+      window.removeEventListener("message", onMessage);
+      resolve(event.data);
+    });
+  });
+  document.body.append(iframe);
+  const frame = await frameMessage;
+  if (frame.sent) await new Promise(resolve => setTimeout(resolve, 1500));
+  r.frame_sent = frame.sent;
+  r.frame_denied = !!frameReply && frameReply.status === 0 &&
+    frameReply.result.message === "unauthorized";
+  r.frame_blocked = frame.bridge === "undefined" &&
+    (!frameReply || r.frame_denied);
+  window.__webview__.onReply = previousReply;
+  iframe.remove();
   r.esm = (await import("/mod.js")).value === 42;
   const w = await WebAssembly.instantiateStreaming(fetch("/min.wasm"));
   r.wasm = w.instance instanceof WebAssembly.Instance;

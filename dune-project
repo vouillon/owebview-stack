@@ -3,6 +3,7 @@
 (generate_opam_files true)
 (package (name owebview-ipc) (synopsis "Typed RPC and push events over a WebView boundary")
  (depends (ocaml (>= 5.1)) (jsont (>= 0.4.0)) (bytesrw (>= 0.4.0))
+  (mirage-crypto-rng (>= 2.0.0))
   brr (alcotest :with-test)))
 (package (name owebview-ipc-owebview) (synopsis "owebview adapter") (depends owebview-ipc owebview))
 (package (name owebview-runner-threads) (synopsis "Thread-pool runner for owebview-ipc")

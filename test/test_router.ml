@@ -15,6 +15,8 @@ let test_basic () =
   Alcotest.(check int) "index" 200 r.status;
   Alcotest.(check string) "mime" "text/html; charset=utf-8" r.content_type;
   Alcotest.(check bool) "csp" true (List.mem_assoc "Content-Security-Policy" r.headers);
+  Alcotest.(check bool) "frames disabled by default" true
+    (Str_find.contains (List.assoc "Content-Security-Policy" r.headers) "frame-src 'none'");
   Alcotest.(check string) "wasm" "application/wasm" (get t "/a/app.wasm").content_type;
   Alcotest.(check int) "404" 404 (get t "/nope").status
 

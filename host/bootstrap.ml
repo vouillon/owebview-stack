@@ -1,10 +1,14 @@
 (* Injected with [Webview.init] before document load. *)
-let js = {js|(function () {
+let js ~capability_json ~allowed_origins_json =
+  "(function () {\n  var allowedOrigins = " ^ allowed_origins_json ^ {js|;
+  if (window !== window.top) return;
+  if (allowedOrigins !== null && !allowedOrigins.includes(location.origin)) return;
+|js} ^ "  var capability = " ^ capability_json ^ {js|;
   if (window.__ocaml_ipc) return;
   var next = 0, listeners = new Map();
   function call(cmd, arg) {
     var env = { id: ++next, cmd: cmd, arg: arg === undefined ? null : arg,
-                origin: location.origin };
+                origin: location.origin, capability: capability };
     return window.__ocaml_ipc_call(JSON.stringify(env));
   }
   function on(name, f) {

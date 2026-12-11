@@ -5,7 +5,7 @@ type req = Scheme.request
 type resp = Scheme.response
 
 let default_csp =
-  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'"
+  "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; frame-src 'none'"
 
 let mime_of path =
   match String.lowercase_ascii (Filename.extension path) with
