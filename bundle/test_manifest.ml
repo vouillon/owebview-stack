@@ -260,7 +260,7 @@ let test_dmg_packaging () =
         Unix.chmod tool 0o755;
         Unix.putenv "PATH" (temp ^ ":" ^ previous_path);
         let make_app app = Unix.mkdir app 0o755 in
-        let create output = Bundle.Macos.package_dmg ~output ~bundle_id:"org.example.test" ~make_app in
+        let create output = Bundle.Macos.package_dmg ~output ~bundle_id:"org.example.test" ~make_app () in
         let output = path "test.dmg" in
         create output;
         let ic = open_in_bin output in
@@ -273,16 +273,37 @@ let test_dmg_packaging () =
          | exception Unix.Unix_error (Unix.EEXIST, _, _) -> ());
         let raced = path "race.dmg" in
         (match Bundle.Macos.package_dmg ~output:raced ~bundle_id:"org.example.test"
-                 ~make_app:(fun app -> make_app app; Bundle.Deb.write raced "existing") with
+                 ~make_app:(fun app -> make_app app; Bundle.Deb.write raced "existing") () with
          | () -> Alcotest.fail "overwrote an image created during packaging"
          | exception Unix.Unix_error (Unix.EEXIST, _, _) -> ());
         let ic = open_in_bin raced in
         let contents = Fun.protect ~finally:(fun () -> close_in_noerr ic)
             (fun () -> really_input_string ic (in_channel_length ic)) in
         Alcotest.(check string) "racing output preserved" "existing" contents;
+        let signer = path "codesign" in
+        Bundle.Deb.write signer
+          "#!/bin/sh\n[ \"$1\" = --force ] && [ \"$2\" = --sign ] && [ \"$3\" = - ] && [ \"$4\" = --timestamp=none ] || exit 1\nprintf signed >> \"$5\"\n";
+        Unix.chmod signer 0o755;
+        let signing = Bundle.Macos.signing ~identity:"-" ~timestamp:false in
+        let signed = path "signed.dmg" in
+        Bundle.Macos.package_dmg ~image_signing:signing ~output:signed
+          ~bundle_id:"org.example.test" ~make_app ();
+        let ic = open_in_bin signed in
+        let contents = Fun.protect ~finally:(fun () -> close_in_noerr ic)
+            (fun () -> really_input_string ic (in_channel_length ic)) in
+        Alcotest.(check string) "image signed before publication" "imagesigned" contents;
+        Bundle.Deb.write signer "#!/bin/sh\nexit 1\n";
+        Unix.chmod signer 0o755;
+        let sign_failed = path "sign-failed.dmg" in
+        (match Bundle.Macos.package_dmg ~image_signing:signing ~output:sign_failed
+                 ~bundle_id:"org.example.test" ~make_app () with
+         | () -> Alcotest.fail "ignored disk-image signing failure"
+         | exception Failure message when message = "codesign failed" -> ()
+         | exception exn -> raise exn);
+        Alcotest.(check bool) "failed signature not published" false (Sys.file_exists sign_failed);
         let failed = path "failure.dmg" in
         (match Bundle.Macos.package_dmg ~output:failed ~bundle_id:"org.example.test"
-                 ~make_app:(fun _ -> failwith "app failed") with
+                 ~make_app:(fun _ -> failwith "app failed") () with
          | () -> Alcotest.fail "ignored app creation failure"
          | exception Failure message when message = "app failed" -> ()
          | exception exn -> raise exn);

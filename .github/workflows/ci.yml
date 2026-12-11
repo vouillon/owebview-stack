@@ -79,7 +79,8 @@ jobs:
           test "$(plutil -extract CFBundleIdentifier raw "$RUNNER_TEMP/Gallery Test.app/Contents/Info.plist")" = org.example.gallerytest
           codesign --verify --strict --verbose=2 "$RUNNER_TEMP/Gallery Test.app"
           opam exec -- "$RUNNER_TEMP/Gallery Test.app/Contents/MacOS/org.example.gallerytest"
-          opam exec -- dune exec ocaml-bundle -- dmg --manifest "$RUNNER_TEMP/mac-bundle.sexp" --output "$RUNNER_TEMP/Gallery Test.dmg" --sign -
+          opam exec -- dune exec ocaml-bundle -- dmg --manifest "$RUNNER_TEMP/mac-bundle.sexp" --output "$RUNNER_TEMP/Gallery Test.dmg" --sign - --sign-dmg
+          codesign --verify --strict --verbose=2 "$RUNNER_TEMP/Gallery Test.dmg"
           hdiutil verify "$RUNNER_TEMP/Gallery Test.dmg"
           mount="$RUNNER_TEMP/gallery-dmg-mount"
           trap 'hdiutil detach "$mount" >/dev/null 2>&1 || true' EXIT

@@ -4,12 +4,14 @@ let () =
   let command = ref None in
   let identity = ref None in
   let timestamp = ref false in
+  let sign_dmg = ref false in
   let usage = "ocaml-bundle (deb|app|dmg) --manifest bundle.sexp --output PATH" in
   let options = [
     "--manifest", Arg.Set_string manifest, "PATH  manifest (default: bundle.sexp)";
     "--output", Arg.String (fun s -> output := Some s), "PATH  output (must not exist)";
     "--sign", Arg.String (fun s -> identity := Some s), "IDENTITY  sign the macOS app (- for ad-hoc)";
     "--timestamp", Arg.Set timestamp, " request a secure timestamp when signing";
+    "--sign-dmg", Arg.Set sign_dmg, " also sign the disk image (requires --sign)";
   ] in
   Arg.parse options
     (fun s -> match !command with
@@ -19,8 +21,10 @@ let () =
   match !command, !output with
   | Some (("deb" | "app" | "dmg") as command), Some path ->
       (try
-         if command = "deb" && (!identity <> None || !timestamp) then
+         if command = "deb" && (!identity <> None || !timestamp || !sign_dmg) then
            invalid_arg "signing options are only available for macOS packages";
+         if !sign_dmg && command <> "dmg" then invalid_arg "--sign-dmg requires the dmg command";
+         if !sign_dmg && !identity = None then invalid_arg "--sign-dmg requires --sign";
          let signing = match !identity with
            | None when !timestamp -> invalid_arg "--timestamp requires --sign"
            | None -> None
@@ -30,7 +34,7 @@ let () =
          (match command with
           | "deb" -> Bundle.Deb.build ~manifest_path:!manifest ~output:path m
           | "app" -> Bundle.Macos.build ?signing ~manifest_path:!manifest ~output:path m
-          | _ -> Bundle.Macos.build_dmg ?signing ~manifest_path:!manifest ~output:path m);
+          | _ -> Bundle.Macos.build_dmg ?signing ~sign_dmg:!sign_dmg ~manifest_path:!manifest ~output:path m);
          Printf.printf "Created %s\n%!" path
        with exn ->
          Printf.eprintf "ocaml-bundle: %s\n%!" (Printexc.to_string exn);

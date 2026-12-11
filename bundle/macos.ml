@@ -134,7 +134,7 @@ let build ?signing ~manifest_path ~output (m : Manifest.t) =
   check_libraries (Deb.output_lines "otool" [ "-arch"; "all"; "-L"; exe ]);
   assemble ?signing ~manifest_path ~output m mac
 
-let package_dmg ~output ~bundle_id ~make_app =
+let package_dmg ?image_signing ~output ~bundle_id ~make_app () =
   if not (Filename.check_suffix output ".dmg") then fail "output must end in .dmg";
   (match Unix.lstat output with
    | _ -> raise (Unix.Unix_error (Unix.EEXIST, "link", output))
@@ -150,9 +150,16 @@ let package_dmg ~output ~bundle_id ~make_app =
     let image = Filename.concat temp "image.dmg" in
     Deb.run "hdiutil" [ "create"; "-format"; "UDZO"; "-fs"; "HFS+";
                         "-volname"; bundle_id; "-srcfolder"; volume; image ];
+    Option.iter (fun (signing : signing) ->
+      Deb.run "codesign" [ "--force"; "--sign"; signing.identity;
+                            (if signing.timestamp then "--timestamp" else "--timestamp=none");
+                            image ]
+    ) image_signing;
     Unix.chmod image 0o644;
     Unix.link image output)
 
-let build_dmg ?signing ~manifest_path ~output (m : Manifest.t) =
-  package_dmg ~output ~bundle_id:m.bundle_id
-    ~make_app:(fun app -> build ?signing ~manifest_path ~output:app m)
+let build_dmg ?signing ?(sign_dmg = false) ~manifest_path ~output (m : Manifest.t) =
+  if sign_dmg && Option.is_none signing then fail "disk-image signing requires a signing identity";
+  let image_signing = if sign_dmg then signing else None in
+  package_dmg ?image_signing ~output ~bundle_id:m.bundle_id
+    ~make_app:(fun app -> build ?signing ~manifest_path ~output:app m) ()
