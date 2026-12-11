@@ -29,6 +29,8 @@ jobs:
       - name: WebView integration test (Linux, under Xvfb)
         if: runner.os == 'Linux'
         env:
+          GDK_BACKEND: x11
+          G_DEBUG: fatal-criticals
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: opam exec -- xvfb-run -a timeout 90 dune exec examples/scheme-selftest/main.exe
@@ -38,6 +40,8 @@ jobs:
       - name: Gallery integration test (Linux)
         if: runner.os == 'Linux'
         env:
+          GDK_BACKEND: x11
+          G_DEBUG: fatal-criticals
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: opam exec -- xvfb-run -a timeout 90 dune exec examples/phase3-gallery/gallery_selftest.exe

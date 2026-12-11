@@ -24,3 +24,4 @@ try {
   try { await fetch("https://example.com/"); } catch (e) { r.csp = true; }
 } catch (e) { r.err = String(e); }
 await window.__ocaml_ipc.call("test.done", r);
+window.__test_exit();

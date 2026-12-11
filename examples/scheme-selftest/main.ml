@@ -36,8 +36,8 @@ let () =
       if r.esm && r.wasm && r.len = size && r.sum = expected_sum && r.csp
          && r.blob_image && r.err = ""
       then exit_code := 0;
-      Webview.dispatch w Webview.terminate;
       Ok ());
+  Webview.bind w "__test_exit" (fun _ _ -> Webview.terminate w);
   let csp = Router.default_csp ^ "; img-src 'self' blob:" in
   let router = Router.create ~csp Assets.files in
   Router.add_dynamic router "/api/blob" (fun _req respond ->

@@ -35,6 +35,7 @@ window.addEventListener("DOMContentLoaded", async () => {
   } catch (e) {
     await window.__ocaml_ipc.call("test.done", String(e));
   }
+  window.__test_exit();
 });
 |js}
 
@@ -67,8 +68,8 @@ let () =
       Ipc_owebview.handle host done_ (fun error ->
           if error = "" then (print_endline "gallery self-test passed"; result := 0)
           else prerr_endline error;
-          Webview.dispatch webview Webview.terminate;
           Ok ());
+      Webview.bind webview "__test_exit" (fun _ _ -> Webview.terminate webview);
       let csp = Router.default_csp ^ "; img-src 'self' blob:" in
       let router = Router.create ~csp Assets.files in
       Router.add_dynamic router "/api/image" (Gallery.image_handler runner state);
