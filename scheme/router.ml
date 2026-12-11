@@ -56,12 +56,11 @@ let text status msg : resp =
   { status; content_type = "text/plain; charset=utf-8"; headers = [];
     body = Scheme.Bytes (Bytes.of_string msg) }
 
-let static_headers t path =
+let static_headers t =
   let cc = if t.dev_dir <> None then "no-store" else "public, max-age=3600" in
   [ ("Content-Security-Policy", t.csp); ("Cache-Control", cc);
     ("X-Content-Type-Options", "nosniff");
     ("Access-Control-Allow-Origin", Scheme.origin) ]
-  |> fun h -> ignore path; h
 
 let has_prefix ~prefix s =
   let n = String.length prefix in
@@ -89,6 +88,7 @@ let handler t : Scheme.handler = fun req respond ->
             match lookup t segs with
             | Some (key, c) ->
                 respond { status = 200; content_type = mime_of key;
-                          headers = static_headers t key;
-                          body = Scheme.Bytes (Bytes.of_string c) }
+                          headers = static_headers t;
+                          body = Scheme.Bytes
+                              (Bytes.of_string (if req.meth = "HEAD" then "" else c)) }
             | None -> respond (text 404 "not found"))

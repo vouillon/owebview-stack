@@ -60,6 +60,37 @@ static void backend_finish(long id, int status, const char *ctype, const char *h
   g_object_unref(r); g_object_unref(s); g_object_unref(req);
 }
 
+static int effective_port(GUri *uri) {
+  int port = g_uri_get_port(uri);
+  if (port >= 0) return port;
+  const char *scheme = g_uri_get_scheme(uri);
+  if (scheme && !g_ascii_strcasecmp(scheme, "https")) return 443;
+  if (scheme && !g_ascii_strcasecmp(scheme, "http")) return 80;
+  return -1;
+}
+
+static bool same_origin(const char *uri, const char *expected) {
+  GError *error = NULL;
+  GUri *actual = g_uri_parse(uri, G_URI_FLAGS_NONE, &error);
+  if (error) g_clear_error(&error);
+  if (!actual) return false;
+  GUri *target = g_uri_parse(expected, G_URI_FLAGS_NONE, &error);
+  if (error) g_clear_error(&error);
+  if (!target) { g_uri_unref(actual); return false; }
+  const char *actual_scheme = g_uri_get_scheme(actual);
+  const char *target_scheme = g_uri_get_scheme(target);
+  const char *actual_host = g_uri_get_host(actual);
+  const char *target_host = g_uri_get_host(target);
+  bool allowed = actual_scheme && target_scheme && actual_host && target_host
+      && !g_uri_get_userinfo(actual) && !g_uri_get_userinfo(target)
+      && !g_ascii_strcasecmp(actual_scheme, target_scheme)
+      && !g_ascii_strcasecmp(actual_host, target_host)
+      && effective_port(actual) == effective_port(target);
+  g_uri_unref(actual);
+  g_uri_unref(target);
+  return allowed;
+}
+
 static gboolean on_policy(WebKitWebView *, WebKitPolicyDecision *d,
                           WebKitPolicyDecisionType t, gpointer ud) {
   if (t != WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION &&
@@ -68,7 +99,7 @@ static gboolean on_policy(WebKitWebView *, WebKitPolicyDecision *d,
       webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(d));
   const char *uri = webkit_uri_request_get_uri(webkit_navigation_action_get_request(na));
   gchar *sch = g_uri_parse_scheme(uri);
-  gboolean allowed = sch && (strcmp(sch, (const char *)ud) == 0 || strcmp(sch, "about") == 0);
+  gboolean allowed = same_origin(uri, (const char *)ud);
   if (!allowed) {
     if (sch && (!strcmp(sch, "http") || !strcmp(sch, "https") || !strcmp(sch, "mailto")))
       g_app_info_launch_default_for_uri(uri, NULL, NULL);
@@ -80,6 +111,6 @@ static gboolean on_policy(WebKitWebView *, WebKitPolicyDecision *d,
   return TRUE;
 }
 
-static void backend_guard(void *view, const char *scheme) {
-  g_signal_connect(view, "decide-policy", G_CALLBACK(on_policy), g_strdup(scheme));
+static void backend_guard(void *view, const char *origin) {
+  g_signal_connect(view, "decide-policy", G_CALLBACK(on_policy), g_strdup(origin));
 }

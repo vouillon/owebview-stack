@@ -12,6 +12,7 @@ static long g_next_id = 1;
 static id g_handler = nil;
 static id g_guard = nil;
 static NSString *g_scheme = nil;
+static NSString *g_origin = nil;
 static ctx_t *g_handler_ctx = nullptr;
 
 @interface OWSchemeHandler : NSObject <WKURLSchemeHandler>
@@ -62,9 +63,9 @@ static bool backend_register(void *view, const char *, ctx_t *c, std::string &er
   return true;
 }
 
-static void backend_finish(long id, int status, const char *ctype, const char *hdrs,
+static void backend_finish(long request_id, int status, const char *ctype, const char *hdrs,
                            const void *data, size_t len) {
-  NSNumber *key = @(id);
+  NSNumber *key = @(request_id);
   id task = g_pending[key];
   if (!task) return;
   [[task retain] autorelease];
@@ -90,13 +91,30 @@ static void backend_finish(long id, int status, const char *ctype, const char *h
   }
 }
 
+static NSInteger effective_port(NSURLComponents *components) {
+  if (components.port) return components.port.integerValue;
+  if ([components.scheme.lowercaseString isEqualToString:@"https"]) return 443;
+  if ([components.scheme.lowercaseString isEqualToString:@"http"]) return 80;
+  return -1;
+}
+
+static bool same_origin(NSString *uri, NSString *origin) {
+  NSURLComponents *actual = [NSURLComponents componentsWithString:uri];
+  NSURLComponents *expected = [NSURLComponents componentsWithString:origin];
+  return actual && expected && !actual.user && !actual.password
+      && !expected.user && !expected.password
+      && [actual.scheme.lowercaseString isEqualToString:expected.scheme.lowercaseString]
+      && [actual.host.lowercaseString isEqualToString:expected.host.lowercaseString]
+      && effective_port(actual) == effective_port(expected);
+}
+
 @interface OWGuard : NSObject <WKNavigationDelegate>
 @end
 @implementation OWGuard
 - (void)webView:(WKWebView *)wv decidePolicyForNavigationAction:(WKNavigationAction *)a
     decisionHandler:(void (^)(WKNavigationActionPolicy))done {
   NSString *s = a.request.URL.scheme.lowercaseString;
-  if ([s isEqualToString:g_scheme] || [s isEqualToString:@"about"]) {
+  if (same_origin(a.request.URL.absoluteString, g_origin)) {
     done(WKNavigationActionPolicyAllow);
     return;
   }
@@ -106,7 +124,9 @@ static void backend_finish(long id, int status, const char *ctype, const char *h
 }
 @end
 
-static void backend_guard(void *view, const char *) {
+static void backend_guard(void *view, const char *origin) {
+  [g_origin release];
+  g_origin = [[NSString stringWithUTF8String:origin] retain];
   g_guard = [OWGuard new];
   ((WKWebView *)view).navigationDelegate = g_guard;
 }

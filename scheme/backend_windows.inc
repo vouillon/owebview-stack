@@ -8,9 +8,9 @@
 #include <WebView2.h>
 #include <map>
 #include <string>
+#include <utility>
 
 static const wchar_t *kFilter = L"https://app.localhost/*";
-static const wchar_t *kOrigin = L"https://app.localhost/";
 
 static std::string to_utf8(const wchar_t *w) {
   int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
@@ -23,6 +23,19 @@ static std::wstring to_wide(const char *s) {
   std::wstring w(n > 0 ? n - 1 : 0, L'\0');
   if (n > 1) MultiByteToWideChar(CP_UTF8, 0, s, -1, &w[0], n);
   return w;
+}
+
+static bool same_origin(const std::wstring &uri, const std::wstring &origin) {
+  if (uri.size() < origin.size() ||
+      CompareStringOrdinal(uri.data(), (int)origin.size(), origin.data(),
+                           (int)origin.size(), TRUE) != CSTR_EQUAL)
+    return false;
+  size_t end = origin.size();
+  if (uri.size() > end && uri[end] == L':' &&
+      ((origin.rfind(L"https://", 0) == 0 && uri.compare(end, 4, L":443") == 0) ||
+       (origin.rfind(L"http://", 0) == 0 && uri.compare(end, 3, L":80") == 0)))
+    end += origin.rfind(L"https://", 0) == 0 ? 4 : 3;
+  return uri.size() == end || uri[end] == L'/' || uri[end] == L'?' || uri[end] == L'#';
 }
 
 // Minimal COM boilerplate for event handlers.
@@ -145,12 +158,14 @@ static void backend_finish(long id, int status, const char *ctype, const char *h
 
 struct NavHandler : Handler<ICoreWebView2NavigationStartingEventHandler,
                             IID_ICoreWebView2NavigationStartingEventHandler> {
+  explicit NavHandler(std::wstring origin) : origin(std::move(origin)) {}
+  std::wstring origin;
   HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2 *, ICoreWebView2NavigationStartingEventArgs *a) override {
     LPWSTR uri = nullptr;
     a->get_Uri(&uri);
     std::wstring u = uri ? uri : L"";
     if (uri) CoTaskMemFree(uri);
-    if (u.rfind(kOrigin, 0) == 0 || u.rfind(L"about:", 0) == 0) return S_OK;
+    if (same_origin(u, origin)) return S_OK;
     if (u.rfind(L"http://", 0) == 0 || u.rfind(L"https://", 0) == 0 || u.rfind(L"mailto:", 0) == 0)
       ShellExecuteW(nullptr, L"open", u.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     a->put_Cancel(TRUE);
@@ -164,18 +179,18 @@ struct NewWinHandler : Handler<ICoreWebView2NewWindowRequestedEventHandler,
     a->get_Uri(&uri);
     std::wstring u = uri ? uri : L"";
     if (uri) CoTaskMemFree(uri);
-    if (u.rfind(L"http://", 0) == 0 || u.rfind(L"https://", 0) == 0)
+    if (u.rfind(L"http://", 0) == 0 || u.rfind(L"https://", 0) == 0 || u.rfind(L"mailto:", 0) == 0)
       ShellExecuteW(nullptr, L"open", u.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     a->put_Handled(TRUE);
     return S_OK;
   }
 };
 
-static void backend_guard(void *controller_, const char *) {
+static void backend_guard(void *controller_, const char *origin) {
   auto *controller = (ICoreWebView2Controller *)controller_;
   ICoreWebView2 *wv = nullptr;
   if (FAILED(controller->get_CoreWebView2(&wv)) || !wv) return;
   EventRegistrationToken t1, t2;
-  wv->add_NavigationStarting(new NavHandler(), &t1);
+  wv->add_NavigationStarting(new NavHandler(to_wide(origin)), &t1);
   wv->add_NewWindowRequested(new NewWinHandler(), &t2);
 }

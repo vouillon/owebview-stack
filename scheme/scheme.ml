@@ -1,6 +1,5 @@
 (** Custom [app://] URI scheme: serve embedded assets and raw binary bodies to
-    the WebView without a TCP port and without base64. Linux backend only for
-    now (see [scheme_stubs.c]). *)
+    the WebView without a TCP port and without base64. *)
 
 type request = {
   meth : string;
@@ -27,6 +26,39 @@ let scheme = "app"
 
 (** Origin the UI is served from. Frontend code should use relative URLs. *)
 let origin = if Sys.win32 then "https://app.localhost" else "app://localhost"
+
+let uri_origin uri =
+  match String.index_opt uri ':' with
+  | None -> None
+  | Some i when i + 2 < String.length uri
+                && String.sub uri (i + 1) 2 = "//" ->
+      let scheme = String.sub uri 0 i |> String.lowercase_ascii in
+      let authority_start = i + 3 in
+      let rec authority_end j =
+        if j = String.length uri || uri.[j] = '/' || uri.[j] = '?'
+           || uri.[j] = '#' then j
+        else authority_end (j + 1)
+      in
+      let j = authority_end authority_start in
+      if j = authority_start then None
+      else
+        let authority =
+          String.sub uri authority_start (j - authority_start)
+          |> String.lowercase_ascii
+        in
+        let authority =
+          let suffix = if scheme = "https" then ":443" else if scheme = "http" then ":80" else "" in
+          let n = String.length authority and m = String.length suffix in
+          if m > 0 && n >= m && String.sub authority (n - m) m = suffix
+          then String.sub authority 0 (n - m) else authority
+        in
+        Some (scheme ^ "://" ^ authority)
+  | Some _ -> None
+
+let uri_matches_origin uri =
+  match uri_origin uri with
+  | Some request_origin -> request_origin = String.lowercase_ascii origin
+  | None -> false
 
 external c_prepare : string -> unit = "owebview_scheme_prepare"
 external c_register : nativeint -> string -> (int -> string -> string -> string -> unit) -> unit
@@ -105,11 +137,15 @@ let register (w : Webview.t) (h : handler) =
                   headers = parse_headers hdrs; body = Bytes.empty } in
       let answered = Atomic.make false in
       let once r = if not (Atomic.exchange answered true) then respond id r in
-      try h req once with ex ->
-        once { status = 500; content_type = "text/plain"; headers = [];
-               body = Bytes (Bytes.of_string (Printexc.to_string ex)) })
+      if not (uri_matches_origin uri) then
+        once { status = 403; content_type = "text/plain; charset=utf-8";
+               headers = []; body = Bytes (Bytes.of_string "origin not allowed") }
+      else
+        try h req once with ex ->
+          once { status = 500; content_type = "text/plain; charset=utf-8";
+                 headers = []; body = Bytes (Bytes.of_string (Printexc.to_string ex)) })
 
 (** Keep the privileged view on {!origin}: external http(s)/mailto links open
     in the OS browser, other navigations are dropped. *)
 let guard_navigation (w : Webview.t) =
-  c_guard (Webview.get_native_handle w Webview.Browser_controller) scheme
+  c_guard (Webview.get_native_handle w Webview.Browser_controller) origin
