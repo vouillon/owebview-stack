@@ -12,6 +12,7 @@ type linux = {
 type macos = {
   min_version : string;
   icon : string option;
+  entitlements : string option;
 }
 
 type t = {
@@ -164,12 +165,14 @@ let of_sexp = function
         | None -> None
         | Some x ->
             let values = fields "macos" x in
-            check_fields "macos" [ "min_version"; "icon" ] values;
+            check_fields "macos" [ "min_version"; "icon"; "entitlements" ] values;
             let macos = {
               min_version = required values "min_version";
               icon = optional values "icon";
+              entitlements = optional values "entitlements";
             } in
             numeric_version "min_version" macos.min_version;
+            Option.iter (text "entitlements") macos.entitlements;
             Option.iter (fun s ->
               text "macos icon" s;
               if not (Filename.check_suffix s ".icns") then error "macos icon must be an .icns file"

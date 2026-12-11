@@ -66,7 +66,7 @@ let test_invalid () =
        (macos (min_version "../bad")))|};
     {|(app (name "x") (bundle_id "org.example.x") (version "1")
        (executable "/bin/true") (description "ok")
-       (macos (min_version "13.0") (entitlements "ignored.plist")))|};
+       (macos (min_version "13.0") (unsupported "value")))|};
   ]
 
 let command_output program args =
@@ -300,6 +300,66 @@ let test_dmg_packaging () =
         Alcotest.(check bool) "temporary files removed" false
           (Array.exists (String.starts_with ~prefix:".ocaml-bundle-") (Sys.readdir temp))))
 
+let test_macos_signing () =
+  if not Sys.win32 && Sys.file_exists "/bin/true" then (
+    let temp = Filename.temp_dir "ocaml-bundle-sign-" "" in
+    let path = Filename.concat temp in
+    let previous_path = Sys.getenv_opt "PATH" |> Option.value ~default:"" in
+    let previous_log = Sys.getenv_opt "OCAML_BUNDLE_TEST_SIGN_LOG" |> Option.value ~default:"" in
+    Fun.protect
+      ~finally:(fun () ->
+        Unix.putenv "PATH" previous_path;
+        Unix.putenv "OCAML_BUNDLE_TEST_SIGN_LOG" previous_log;
+        Bundle.Deb.remove_tree temp)
+      (fun () ->
+        let tool = path "codesign" in
+        let log = path "sign-args" in
+        Bundle.Deb.write tool "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$OCAML_BUNDLE_TEST_SIGN_LOG\"\n";
+        Unix.chmod tool 0o755;
+        Unix.putenv "PATH" (temp ^ ":" ^ previous_path);
+        Unix.putenv "OCAML_BUNDLE_TEST_SIGN_LOG" log;
+        Bundle.Deb.write (path "entitlements.plist") "<plist/>\n";
+        let m = Bundle.Manifest.of_sexp (Sexplib.Sexp.of_string
+          {|(app (name "Test") (bundle_id "org.example.test")
+             (version "1.0") (executable "/bin/true") (description "test")
+             (macos (min_version "13.0") (entitlements "entitlements.plist")))|}) in
+        let mac = Option.get m.macos in
+        let manifest_path = path "bundle.sexp" in
+        let output = path "Signed.app" in
+        (match Bundle.Macos.assemble ~manifest_path ~output m mac with
+         | () -> Alcotest.fail "ignored entitlements without signing"
+         | exception Failure _ -> ());
+        Alcotest.(check bool) "no unsigned output" false (Sys.file_exists output);
+        let signing = Bundle.Macos.signing ~identity:"-" ~timestamp:false in
+        Bundle.Macos.assemble ~signing ~manifest_path ~output m mac;
+        let ic = open_in_bin log in
+        let args = Fun.protect ~finally:(fun () -> close_in_noerr ic)
+            (fun () -> really_input_string ic (in_channel_length ic)) in
+        Alcotest.(check bool) "hardened ad-hoc signing" true
+          (contains args "--sign\n-\n--options\nruntime\n--timestamp=none\n");
+        Alcotest.(check bool) "relative entitlements resolved" true
+          (contains args ("--entitlements\n" ^ path "entitlements.plist" ^ "\n"));
+        let timestamped = Bundle.Macos.signing ~identity:"Developer ID Application: Example"
+            ~timestamp:true in
+        Bundle.Macos.assemble ~signing:timestamped ~manifest_path
+          ~output:(path "Timestamped.app") m mac;
+        let ic = open_in_bin log in
+        let args = Fun.protect ~finally:(fun () -> close_in_noerr ic)
+            (fun () -> really_input_string ic (in_channel_length ic)) in
+        Alcotest.(check bool) "secure timestamp requested" true
+          (contains args "--options\nruntime\n--timestamp\n");
+        Bundle.Deb.write tool "#!/bin/sh\nexit 1\n";
+        Unix.chmod tool 0o755;
+        let failed = path "Failed.app" in
+        (match Bundle.Macos.assemble ~signing ~manifest_path ~output:failed m mac with
+         | () -> Alcotest.fail "ignored codesign failure"
+         | exception Failure message when message = "codesign failed" -> ()
+         | exception exn -> raise exn);
+        Alcotest.(check bool) "failed signature cleaned up" false (Sys.file_exists failed);
+        (match Bundle.Macos.signing ~identity:"-" ~timestamp:true with
+         | _ -> Alcotest.fail "accepted a timestamp for ad-hoc signing"
+         | exception Failure _ -> ())))
+
 let () =
   Alcotest.run "bundle" [
     "manifest", [
@@ -315,5 +375,6 @@ let () =
       Alcotest.test_case "application layout" `Quick test_macos_layout;
       Alcotest.test_case "Mach-O and plist validation" `Quick test_macos_validation;
       Alcotest.test_case "disk image publication" `Quick test_dmg_packaging;
+      Alcotest.test_case "optional code signing" `Quick test_macos_signing;
     ];
   ]

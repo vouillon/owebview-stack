@@ -1,5 +1,12 @@
 let fail fmt = Printf.ksprintf failwith fmt
 
+type signing = { identity : string; timestamp : bool }
+
+let signing ~identity ~timestamp =
+  Manifest.text "signing identity" identity;
+  if identity = "-" && timestamp then fail "ad-hoc signatures cannot use a secure timestamp";
+  { identity; timestamp }
+
 let xml_escape s =
   if not (String.is_valid_utf_8 s) then fail "plist text must be valid UTF-8";
   let rec check i =
@@ -76,7 +83,7 @@ let check_icon path =
       (fun () -> try really_input_string ic 4 with End_of_file -> "") in
   if magic <> "icns" then fail "macOS icon is not an .icns file"
 
-let assemble ~manifest_path ~output (m : Manifest.t) (mac : Manifest.macos) =
+let assemble ?signing ~manifest_path ~output (m : Manifest.t) (mac : Manifest.macos) =
   if not (Filename.check_suffix output ".app") then fail "output must end in .app";
   Manifest.numeric_version "macOS version" m.version;
   let source path =
@@ -86,6 +93,12 @@ let assemble ~manifest_path ~output (m : Manifest.t) (mac : Manifest.macos) =
   let exe = source m.executable in
   if (Unix.stat exe).Unix.st_kind <> Unix.S_REG then fail "executable is not a regular file";
   Option.iter (fun path -> check_icon (source path)) mac.icon;
+  let entitlements = Option.map source mac.entitlements in
+  (match signing, entitlements with
+   | None, Some _ -> fail "entitlements require a signing identity"
+   | _, Some path when (Unix.stat path).Unix.st_kind <> Unix.S_REG ->
+       fail "entitlements must be a regular file"
+   | _ -> ());
   let info = plist m mac in
   Unix.mkdir output 0o755;
   let complete = ref false in
@@ -100,9 +113,16 @@ let assemble ~manifest_path ~output (m : Manifest.t) (mac : Manifest.macos) =
     Option.iter (fun path ->
       Deb.copy (source path) (Filename.concat resources "AppIcon.icns") 0o644
     ) mac.icon;
+    Option.iter (fun (signing : signing) ->
+      let args = [ "--force"; "--sign"; signing.identity; "--options"; "runtime";
+                   (if signing.timestamp then "--timestamp" else "--timestamp=none") ] in
+      let args = args @
+        (match entitlements with None -> [] | Some path -> [ "--entitlements"; path ]) in
+      Deb.run "codesign" (args @ [ output ])
+    ) signing;
     complete := true)
 
-let build ~manifest_path ~output (m : Manifest.t) =
+let build ?signing ~manifest_path ~output (m : Manifest.t) =
   let mac = match m.macos with Some mac -> mac | None -> fail "manifest requires a macos section" in
   if Sys.win32 || not (Sys.file_exists "/usr/bin/sw_vers") then
     fail "macOS app packaging requires macOS and otool";
@@ -112,7 +132,7 @@ let build ~manifest_path ~output (m : Manifest.t) =
   in
   check_headers (Deb.output_lines "otool" [ "-arch"; "all"; "-hv"; exe ]);
   check_libraries (Deb.output_lines "otool" [ "-arch"; "all"; "-L"; exe ]);
-  assemble ~manifest_path ~output m mac
+  assemble ?signing ~manifest_path ~output m mac
 
 let package_dmg ~output ~bundle_id ~make_app =
   if not (Filename.check_suffix output ".dmg") then fail "output must end in .dmg";
@@ -133,6 +153,6 @@ let package_dmg ~output ~bundle_id ~make_app =
     Unix.chmod image 0o644;
     Unix.link image output)
 
-let build_dmg ~manifest_path ~output (m : Manifest.t) =
+let build_dmg ?signing ~manifest_path ~output (m : Manifest.t) =
   package_dmg ~output ~bundle_id:m.bundle_id
-    ~make_app:(fun app -> build ~manifest_path ~output:app m)
+    ~make_app:(fun app -> build ?signing ~manifest_path ~output:app m)

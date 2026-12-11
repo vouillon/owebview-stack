@@ -140,8 +140,15 @@ Mach-O slice and rejects direct non-system dynamic-library references; the
 tool does not bundle libraries or discover libraries loaded dynamically at
 runtime. A manifest may contain both `linux` and `macos` sections; the root
 SVG `icon`, `categories` and `long_description` apply only to Debian packages.
-The `.dmg` contains the unsigned `.app` and is created using `hdiutil`. Signing,
-notarization and icon conversion are not implemented.
+The `.dmg` contains the `.app` and is created using `hdiutil`. By default the
+app is unsigned. Pass `--sign "Developer ID Application: ..."` to sign the
+app with hardened runtime, or `--sign -` for an ad-hoc signature. Add
+`--timestamp` to request a secure timestamp (requires network access and a
+non-ad-hoc identity). A `(entitlements "path/to/entitlements.plist")` field
+in the `macos` section requires signing and supplies the entitlements file.
+Paths are relative to the manifest. For `.dmg`, only the contained app is
+signed; the image itself is not signed. Notarization, disk-image signing and
+icon conversion are not implemented.
 
 Not yet done: Windows bundling and signing, Linux formats other than `.deb`,
 release CI, Lwt runner, streaming channels, and Phase 5 OS capability packages.
