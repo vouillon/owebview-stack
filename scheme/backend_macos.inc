@@ -26,9 +26,8 @@ static ctx_t *g_handler_ctx = nullptr;
   g_pending[@(id)] = task;  // retained by the dictionary
   NSURLRequest *r = task.request;
   NSMutableString *h = [NSMutableString string];
-  [r.allHTTPHeaderFields enumerateKeysAndObjectsUsingBlock:^(id k, id v, BOOL *stop) {
-    [h appendFormat:@"%@: %@\n", k, v];
-  }];
+  NSDictionary *fields0 = r.allHTTPHeaderFields;
+  for (NSString *k in fields0) [h appendFormat:@"%@: %@\n", k, fields0[k]];
   deliver_request(g_handler_ctx, id, r.HTTPMethod.UTF8String ?: "GET",
                   r.URL.absoluteString.UTF8String, h.UTF8String);
 }
@@ -66,7 +65,7 @@ static bool backend_register(void *view, const char *, ctx_t *c, std::string &er
 static void backend_finish(long id, int status, const char *ctype, const char *hdrs,
                            const void *data, size_t len) {
   NSNumber *key = @(id);
-  id<WKURLSchemeTask> task = g_pending[key];
+  id task = g_pending[key];
   if (!task) return;
   [[task retain] autorelease];
   [g_pending removeObjectForKey:key];
