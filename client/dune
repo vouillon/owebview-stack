@@ -1,0 +1,3 @@
+(library (name ipc_client) (public_name owebview-ipc.client)
+ (libraries ipc brr jsont jsont.brr)
+ (modes byte) (enabled_if true))

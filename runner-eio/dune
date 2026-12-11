@@ -1,0 +1,2 @@
+(library (name runner_eio) (public_name owebview-runner-eio)
+ (libraries ipc_host eio eio_main))

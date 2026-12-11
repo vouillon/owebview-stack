@@ -1,0 +1,2 @@
+(tests (names test_ipc test_router)
+ (libraries threads.posix ipc ipc_host runner_threads runner_eio owebview_scheme alcotest jsont jsont.bytesrw))

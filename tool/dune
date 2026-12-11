@@ -1,0 +1,1 @@
+(executable (name embed) (public_name owebview-embed) (package owebview-scheme))

@@ -1,0 +1,2 @@
+(library (name ipc_host) (public_name owebview-ipc.host)
+ (libraries ipc jsont jsont.bytesrw bytesrw))

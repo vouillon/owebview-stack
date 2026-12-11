@@ -1,0 +1,59 @@
+(library
+ (name owebview_scheme)
+ (public_name owebview-scheme)
+ (libraries owebview)
+ (foreign_stubs
+  (language cxx)
+  (names scheme_native)
+  (extra_deps backend_linux.inc backend_macos.inc backend_windows.inc)
+  (flags
+   (:standard -Wno-deprecated-declarations
+    (:include c_flags.sexp))))
+ (c_library_flags
+  (:include c_library_flags.sexp)))
+
+; ---- per-OS compile / link flags -------------------------------------------
+
+(rule
+ (enabled_if
+  (= %{system} linux))
+ (targets c_flags.sexp c_library_flags.sexp)
+ (action
+  (progn
+   (with-stdout-to
+    c_flags.sexp
+    (system "echo \"(-std=c++14 $(pkg-config --cflags webkit2gtk-4.1))\""))
+   (with-stdout-to
+    c_library_flags.sexp
+    (system "echo \"($(pkg-config --libs webkit2gtk-4.1) -lstdc++)\"")))))
+
+(rule
+ (enabled_if
+  (= %{system} macosx))
+ (targets c_flags.sexp c_library_flags.sexp)
+ (action
+  (progn
+   (with-stdout-to
+    c_flags.sexp
+    (echo "(-x objective-c++ -std=c++14 -fno-objc-arc)"))
+   (with-stdout-to
+    c_library_flags.sexp
+    (echo "(-lc++ -lobjc -framework WebKit -framework Cocoa)")))))
+
+; WebView2.h: $MICROSOFT_WEB_WEBVIEW2 (NuGet package dir), as for owebview.
+(rule
+ (enabled_if
+  (or
+   (= %{system} mingw64)
+   (= %{system} mingw)
+   (= %{system} win)))
+ (targets c_flags.sexp c_library_flags.sexp)
+ (action
+  (progn
+   (with-stdout-to
+    c_flags.sexp
+    (system
+     "echo \"(-std=c++14 -isystem $MICROSOFT_WEB_WEBVIEW2/build/native/include)\""))
+   (with-stdout-to
+    c_library_flags.sexp
+    (echo "(-lstdc++ -lole32 -lshlwapi -lshell32 -luuid)")))))

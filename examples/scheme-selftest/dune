@@ -1,0 +1,8 @@
+(rule
+ (targets assets.ml)
+ (deps (source_tree web))
+ (action (with-stdout-to assets.ml (run %{bin:owebview-embed} web))))
+
+(executable
+ (name main)
+ (libraries threads.posix ipc ipc_owebview runner_threads owebview owebview_scheme jsont))

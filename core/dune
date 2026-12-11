@@ -1,0 +1,1 @@
+(library (name ipc) (public_name owebview-ipc.core) (libraries jsont))

@@ -1,0 +1,20 @@
+(* Injected with [Webview.init] before document load. *)
+let js = {js|(function () {
+  if (window.__ocaml_ipc) return;
+  var next = 0, listeners = new Map();
+  function call(cmd, arg) {
+    var env = { id: ++next, cmd: cmd, arg: arg === undefined ? null : arg,
+                origin: location.origin };
+    return window.__ocaml_ipc_call(JSON.stringify(env));
+  }
+  function on(name, f) {
+    var s = listeners.get(name); if (!s) listeners.set(name, s = new Set());
+    s.add(f); return function unsubscribe() { s.delete(f); };
+  }
+  window.__ocaml_ipc_recv_event = function (name, payload) {
+    var s = listeners.get(name); if (!s) return;
+    s.forEach(function (f) { try { f(payload); } catch (e) { console.error(e); } });
+  };
+  Object.defineProperty(window, "__ocaml_ipc", {
+    value: Object.freeze({ call: call, on: on }) });
+})();|js}

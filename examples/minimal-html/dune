@@ -1,0 +1,1 @@
+(executable (name main) (libraries threads.posix ipc ipc_owebview runner_threads owebview jsont))

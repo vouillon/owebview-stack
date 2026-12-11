@@ -1,0 +1,2 @@
+(library (name ipc_owebview) (public_name owebview-ipc-owebview)
+ (libraries ipc_host owebview))
