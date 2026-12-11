@@ -1,6 +1,6 @@
 (library
  (name bundle)
- (modules manifest deb)
+ (modules manifest deb macos)
  (libraries sexplib unix))
 
 (executable

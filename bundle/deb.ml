@@ -140,6 +140,7 @@ let description m =
 
 let build ~manifest_path ~output (m : Manifest.t) =
   if Sys.win32 then fail "Debian packaging requires Linux and dpkg";
+  let linux = match m.linux with Some linux -> linux | None -> fail "manifest requires a linux section" in
   (match Unix.lstat output with
    | _ -> raise (Unix.Unix_error (Unix.EEXIST, "link", output))
    | exception Unix.Unix_error (Unix.ENOENT, _, _) -> ());
@@ -162,7 +163,7 @@ let build ~manifest_path ~output (m : Manifest.t) =
     write (sub debian_source "control")
       (Printf.sprintf
         "Source: %s\nSection: utils\nPriority: optional\nMaintainer: %s\nStandards-Version: 4.7.0\n\nPackage: %s\nArchitecture: any\nDescription: %s\n"
-        m.bundle_id m.maintainer m.bundle_id m.description);
+        m.bundle_id linux.maintainer m.bundle_id m.description);
     let root = sub debian_source m.bundle_id in
     mkdir root;
     let debian = sub root "DEBIAN" in mkdir debian;
@@ -173,12 +174,14 @@ let build ~manifest_path ~output (m : Manifest.t) =
     let staged_exe = sub bin m.bundle_id in
     copy exe staged_exe 0o755;
     let discovered = discovered_dependencies ~temp ~executable:staged_exe in
+    if linux.strip then (run "strip" [ "--strip-unneeded"; "--"; staged_exe ];
+                     Unix.chmod staged_exe 0o755);
     let depends = discovered @ List.filter
       (fun name -> not (List.exists (fun dep -> dependency_name dep = name) discovered))
-      m.depends in
+      linux.depends in
     let control =
       Printf.sprintf "Package: %s\nVersion: %s\nSection: utils\nPriority: optional\nArchitecture: %s\nMaintainer: %s\n%sDescription: %s"
-        m.bundle_id m.version arch m.maintainer
+        m.bundle_id m.version arch linux.maintainer
         (if depends = [] then "" else "Depends: " ^ String.concat ", " depends ^ "\n")
         (description m)
     in
@@ -197,13 +200,18 @@ let build ~manifest_path ~output (m : Manifest.t) =
       let icon_apps = sub scalable "apps" in mkdir icon_apps;
       copy (source icon) (sub icon_apps (m.bundle_id ^ ".svg")) 0o644
     ) m.icon;
-    (match m.copyright, m.changelog with
+    (match linux.copyright, linux.changelog with
      | None, None -> ()
      | copyright, changelog ->
          let doc = sub share "doc" in mkdir doc;
          let package_doc = sub doc m.bundle_id in mkdir package_doc;
          Option.iter (fun path -> copy (source path) (sub package_doc "copyright") 0o644) copyright;
          Option.iter (fun path -> compress (source path) (sub package_doc "changelog.Debian.gz")) changelog);
+    Option.iter (fun path ->
+      let man = sub share "man" in mkdir man;
+      let man1 = sub man "man1" in mkdir man1;
+      compress (source path) (sub man1 (m.bundle_id ^ ".1.gz"))
+    ) linux.manpage;
     let archive = sub temp "package.deb" in
     run "dpkg-deb" [ "--build"; "--root-owner-group"; root; archive ];
     Unix.link archive output)

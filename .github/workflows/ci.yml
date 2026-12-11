@@ -59,6 +59,27 @@ jobs:
       - name: Gallery integration test (macOS)
         if: runner.os == 'macOS'
         run: opam exec -- dune exec examples/phase3-gallery/gallery_selftest.exe
+      - name: Package and run gallery self-test (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          cat > "$RUNNER_TEMP/mac-bundle.sexp" <<EOF
+          (app (name "Gallery Test") (bundle_id "org.example.gallerytest")
+            (version "0.1.0")
+            (executable "$GITHUB_WORKSPACE/_build/default/examples/phase3-gallery/gallery_selftest.exe")
+            (description "Gallery integration test")
+            (macos (min_version "13.0")))
+          EOF
+          opam exec -- dune exec ocaml-bundle -- app --manifest "$RUNNER_TEMP/mac-bundle.sexp" --output "$RUNNER_TEMP/Gallery Test.app"
+          plutil -lint "$RUNNER_TEMP/Gallery Test.app/Contents/Info.plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$RUNNER_TEMP/Gallery Test.app/Contents/Info.plist")" = org.example.gallerytest
+          opam exec -- "$RUNNER_TEMP/Gallery Test.app/Contents/MacOS/org.example.gallerytest"
+          opam exec -- dune exec ocaml-bundle -- dmg --manifest "$RUNNER_TEMP/mac-bundle.sexp" --output "$RUNNER_TEMP/Gallery Test.dmg"
+          hdiutil verify "$RUNNER_TEMP/Gallery Test.dmg"
+          mount="$RUNNER_TEMP/gallery-dmg-mount"
+          trap 'hdiutil detach "$mount" >/dev/null 2>&1 || true' EXIT
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$RUNNER_TEMP/Gallery Test.dmg"
+          plutil -lint "$mount/org.example.gallerytest.app/Contents/Info.plist"
+          opam exec -- "$mount/org.example.gallerytest.app/Contents/MacOS/org.example.gallerytest"
       - name: Package and run gallery self-test (Linux)
         if: runner.os == 'Linux'
         env:
@@ -73,6 +94,7 @@ jobs:
             (executable "$GITHUB_WORKSPACE/_build/default/examples/phase3-gallery/gallery_selftest.exe")
             (description "Gallery integration test")
             (linux (maintainer "Test Maintainer <test@example.invalid>")
+              (strip true)
               (depends ("libwebkit2gtk-4.1-0" "libgtk-3-0"))))
           EOF
           opam exec -- dune exec ocaml-bundle -- deb --manifest "$RUNNER_TEMP/bundle.sexp" --output "$RUNNER_TEMP/gallery-test.deb"

@@ -8,6 +8,7 @@ let manifest extra =
                  (depends ("libc6"))) %s)|} extra)
 
 let parse s = Bundle.Manifest.of_sexp (manifest s)
+let linux m = Option.get m.Bundle.Manifest.linux
 
 let rejects label sexp =
   match Bundle.Manifest.of_sexp sexp with
@@ -17,7 +18,14 @@ let rejects label sexp =
 let test_valid () =
   let m = parse "" in
   Alcotest.(check string) "id" "org.example.test" m.bundle_id;
-  Alcotest.(check (list string)) "depends" [ "libc6" ] m.depends
+  Alcotest.(check (list string)) "depends" [ "libc6" ] (linux m).depends;
+  Alcotest.(check bool) "strip defaults off" false (linux m).strip;
+  let release = Bundle.Manifest.of_sexp (Sexplib.Sexp.of_string
+    {|(app (name "x") (bundle_id "org.example.x") (version "1")
+       (executable "/bin/true") (description "ok")
+       (linux (maintainer "Name <a@b>") (strip true) (manpage "app.1")))|}) in
+  Alcotest.(check bool) "strip enabled" true (linux release).strip;
+  Alcotest.(check (option string)) "manpage" (Some "app.1") (linux release).manpage
 
 let test_invalid () =
   List.iter (fun (label, field) -> rejects label (manifest field)) [
@@ -47,6 +55,18 @@ let test_invalid () =
        (executable "/bin/true") (description "ok")
        (long_description "text\rInjected: value")
        (linux (maintainer "Name <a@b>")))|};
+    {|(app (name "x") (bundle_id "org.example.x") (version "1")
+       (executable "/bin/true") (description "ok")
+       (linux (maintainer "Name <a@b>") (strip yes)))|};
+    {|(app (name "x") (bundle_id "org.example.x") (version "1")
+       (executable "/bin/true") (description "ok")
+       (macos (min_version "13.0") (icon "app.svg")))|};
+    {|(app (name "x") (bundle_id "org.example.x") (version "1")
+       (executable "/bin/true") (description "ok")
+       (macos (min_version "../bad")))|};
+    {|(app (name "x") (bundle_id "org.example.x") (version "1")
+       (executable "/bin/true") (description "ok")
+       (macos (min_version "13.0") (entitlements "ignored.plist")))|};
   ]
 
 let command_output program args =
@@ -74,10 +94,11 @@ let test_deb () =
       Bundle.Deb.write icon {|<svg xmlns="http://www.w3.org/2000/svg"/>|};
       Bundle.Deb.write (Filename.concat temp "copyright") "Copyright information\n";
       Bundle.Deb.write (Filename.concat temp "changelog") "A real changelog\n";
-      let m = { (parse "") with icon = Some "icon.svg";
+      let base = parse "" in
+      let m = { base with icon = Some "icon.svg";
         long_description = Some "More detail.\n\nSecond paragraph.";
-        copyright = Some "copyright"; changelog = Some "changelog";
-        depends = [ "my-extra-runtime" ] } in
+        linux = Some { (linux base) with copyright = Some "copyright";
+          changelog = Some "changelog"; depends = [ "my-extra-runtime" ] } } in
       let output = Filename.concat temp "out.deb" in
       let build () =
         Bundle.Deb.build ~manifest_path:(Filename.concat temp "bundle.sexp") ~output m
@@ -132,7 +153,9 @@ let test_unknown_library () =
                             "-o"; path "libbundleprivate.so"; path "private.c" ];
       Bundle.Deb.run "cc" [ "-o"; path "program"; path "main.c"; "-L" ^ temp;
                             "-lbundleprivate"; "-Wl,-rpath," ^ temp ];
-      let m = { (parse "") with executable = path "program"; depends = [] } in
+      let base = parse "" in
+      let m = { base with executable = path "program";
+        linux = Some { (linux base) with depends = [] } } in
       let output = path "out.deb" in
       (match Bundle.Deb.build ~manifest_path:(path "bundle.sexp") ~output m with
        | () -> Alcotest.fail "accepted an unresolved private library dependency"
@@ -147,6 +170,136 @@ let test_unknown_library () =
              (contains message "dpkg-shlibdeps failed"));
       Alcotest.(check bool) "no incomplete output" false (Sys.file_exists output)))
 
+let test_release_files () =
+  if not Sys.win32 && Sys.file_exists "/usr/bin/dpkg-shlibdeps" &&
+     Sys.file_exists "/usr/bin/cc" && Sys.file_exists "/usr/bin/strip" then (
+    let temp = Filename.temp_dir "ocaml-bundle-release-" "" in
+    Fun.protect ~finally:(fun () -> Bundle.Deb.remove_tree temp) (fun () ->
+      let path = Filename.concat temp in
+      Bundle.Deb.write (path "main.c") "int main(void) { return 0; }\n";
+      Bundle.Deb.run "cc" [ "-g"; "-o"; path "program"; path "main.c" ];
+      let before = Digest.file (path "program") in
+      let man = ".TH EXAMPLE 1\n.SH NAME\nexample \\- test program\n" in
+      Bundle.Deb.write (path "example.1") man;
+      let base = parse "" in
+      let m = { base with executable = "program";
+        linux = Some { (linux base) with manpage = Some "example.1"; strip = true } } in
+      let output = path "out.deb" in
+      Bundle.Deb.build ~manifest_path:(path "bundle.sexp") ~output m;
+      let extracted = path "extracted" in
+      ignore (command_output "dpkg-deb" [ "--extract"; output; extracted ]);
+      let binary = Filename.concat extracted "usr/bin/org.example.test" in
+      Bundle.Deb.run binary [];
+      let sections = command_output "readelf" [ "-S"; binary ] in
+      Alcotest.(check bool) "symbol table removed" false (contains sections ".symtab");
+      Alcotest.(check string) "source binary unchanged" before (Digest.file (path "program"));
+      let manpage = Filename.concat extracted "usr/share/man/man1/org.example.test.1.gz" in
+      Alcotest.(check string) "manual contents" man (command_output "gzip" [ "-dc"; manpage ])))
+
+let test_macos_layout () =
+  if not Sys.win32 && Sys.file_exists "/bin/true" then (
+    let temp = Filename.temp_dir "ocaml-bundle-app-" "" in
+    Fun.protect ~finally:(fun () -> Bundle.Deb.remove_tree temp) (fun () ->
+      let icon = Filename.concat temp "test.icns" in
+      Bundle.Deb.write icon "icns\000\000\000\008";
+      let m = Bundle.Manifest.of_sexp (Sexplib.Sexp.of_string
+        {|(app (name "App & <Test>") (bundle_id "org.example.test")
+           (version "1.2.3") (executable "/bin/true") (description "test")
+           (macos (min_version "13.0") (icon "test.icns")))|}) in
+      let mac = Option.get m.macos in
+      let output = Filename.concat temp "Test.app" in
+      let build () =
+        Bundle.Macos.assemble ~manifest_path:(Filename.concat temp "bundle.sexp") ~output m mac
+      in
+      build ();
+      let path = Filename.concat output in
+      let ic = open_in_bin (path "Contents/Info.plist") in
+      let info = Fun.protect ~finally:(fun () -> close_in_noerr ic)
+          (fun () -> really_input_string ic (in_channel_length ic)) in
+      Alcotest.(check bool) "escaped name" true (contains info "App &amp; &lt;Test&gt;");
+      Alcotest.(check bool) "bundle identifier" true (contains info "org.example.test");
+      Alcotest.(check bool) "icon present" true (Sys.file_exists (path "Contents/Resources/AppIcon.icns"));
+      Alcotest.(check int) "executable mode" 0o755
+        ((Unix.stat (path "Contents/MacOS/org.example.test")).Unix.st_perm land 0o777);
+      (match build () with
+       | () -> Alcotest.fail "overwrote existing application"
+       | exception Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+      Alcotest.(check bool) "existing plist preserved" true (Sys.file_exists (path "Contents/Info.plist"))))
+
+let test_macos_validation () =
+  let valid_headers = [ "Mach header"; "MH_MAGIC_64 X86_64 ALL 0x00 EXECUTE 1 1 PIE" ] in
+  Bundle.Macos.check_headers valid_headers;
+  (match Bundle.Macos.check_headers (valid_headers @ [ "Mach header"; "MH_MAGIC_64 ARM64 ALL 0x00 DYLIB 1 1" ]) with
+   | () -> Alcotest.fail "accepted a non-executable slice"
+   | exception Failure _ -> ());
+  Bundle.Macos.check_libraries [
+    "app:"; "\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)";
+    "\t/System/Library/Frameworks/Cocoa.framework/Cocoa (compatibility version 1.0.0, current version 1.0.0)"
+  ];
+  List.iter (fun path ->
+    match Bundle.Macos.check_libraries
+      [ "\t" ^ path ^ " (compatibility version 1.0.0, current version 1.0.0)" ] with
+    | () -> Alcotest.fail ("accepted non-system library " ^ path)
+    | exception Failure _ -> ()
+  ) [ "/opt/homebrew/lib/libfoo.dylib"; "@rpath/libfoo.dylib"; "/usr/lib/../local/libfoo.dylib" ];
+  (match Bundle.Macos.xml_escape "\xff" with
+   | _ -> Alcotest.fail "accepted invalid UTF-8"
+   | exception Failure _ -> ())
+
+let test_dmg_packaging () =
+  if not Sys.win32 then (
+    let temp = Filename.temp_dir "ocaml-bundle-dmg-" "" in
+    let path = Filename.concat temp in
+    let previous_path = Sys.getenv_opt "PATH" |> Option.value ~default:"" in
+    Fun.protect
+      ~finally:(fun () -> Unix.putenv "PATH" previous_path; Bundle.Deb.remove_tree temp)
+      (fun () ->
+        let tool = path "hdiutil" in
+        Bundle.Deb.write tool
+          "#!/bin/sh\n[ \"$1\" = create ] || exit 1\nshift 8\n[ -d \"$1/org.example.test.app\" ] || exit 1\nprintf image > \"$2\"\n";
+        Unix.chmod tool 0o755;
+        Unix.putenv "PATH" (temp ^ ":" ^ previous_path);
+        let make_app app = Unix.mkdir app 0o755 in
+        let create output = Bundle.Macos.package_dmg ~output ~bundle_id:"org.example.test" ~make_app in
+        let output = path "test.dmg" in
+        create output;
+        let ic = open_in_bin output in
+        let contents = Fun.protect ~finally:(fun () -> close_in_noerr ic)
+            (fun () -> really_input_string ic (in_channel_length ic)) in
+        Alcotest.(check string) "image published" "image" contents;
+        Alcotest.(check int) "image mode" 0o644 ((Unix.stat output).Unix.st_perm land 0o777);
+        (match create output with
+         | () -> Alcotest.fail "overwrote an existing image"
+         | exception Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+        let raced = path "race.dmg" in
+        (match Bundle.Macos.package_dmg ~output:raced ~bundle_id:"org.example.test"
+                 ~make_app:(fun app -> make_app app; Bundle.Deb.write raced "existing") with
+         | () -> Alcotest.fail "overwrote an image created during packaging"
+         | exception Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+        let ic = open_in_bin raced in
+        let contents = Fun.protect ~finally:(fun () -> close_in_noerr ic)
+            (fun () -> really_input_string ic (in_channel_length ic)) in
+        Alcotest.(check string) "racing output preserved" "existing" contents;
+        let failed = path "failure.dmg" in
+        (match Bundle.Macos.package_dmg ~output:failed ~bundle_id:"org.example.test"
+                 ~make_app:(fun _ -> failwith "app failed") with
+         | () -> Alcotest.fail "ignored app creation failure"
+         | exception Failure message when message = "app failed" -> ()
+         | exception exn -> raise exn);
+        Alcotest.(check bool) "no incomplete image" false (Sys.file_exists failed);
+        Bundle.Deb.write tool "#!/bin/sh\nshift 8\nprintf partial > \"$2\"\nexit 1\n";
+        Unix.chmod tool 0o755;
+        (match create failed with
+         | () -> Alcotest.fail "ignored image creation failure"
+         | exception Failure message when message = "hdiutil failed" -> ()
+         | exception exn -> raise exn);
+        Alcotest.(check bool) "no partial image" false (Sys.file_exists failed);
+        (match create (path "wrong.zip") with
+         | () -> Alcotest.fail "accepted a non-dmg output"
+         | exception Failure _ -> ());
+        Alcotest.(check bool) "temporary files removed" false
+          (Array.exists (String.starts_with ~prefix:".ocaml-bundle-") (Sys.readdir temp))))
+
 let () =
   Alcotest.run "bundle" [
     "manifest", [
@@ -156,5 +309,11 @@ let () =
     "deb", [
       Alcotest.test_case "structure and no overwrite" `Quick test_deb;
       Alcotest.test_case "unpackaged shared library" `Quick test_unknown_library;
+      Alcotest.test_case "stripping and manual page" `Quick test_release_files;
+    ];
+    "macos", [
+      Alcotest.test_case "application layout" `Quick test_macos_layout;
+      Alcotest.test_case "Mach-O and plist validation" `Quick test_macos_validation;
+      Alcotest.test_case "disk image publication" `Quick test_dmg_packaging;
     ];
   ]

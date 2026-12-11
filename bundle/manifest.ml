@@ -1,5 +1,19 @@
 open Sexplib.Sexp
 
+type linux = {
+  maintainer : string;
+  depends : string list;
+  copyright : string option;
+  changelog : string option;
+  manpage : string option;
+  strip : bool;
+}
+
+type macos = {
+  min_version : string;
+  icon : string option;
+}
+
 type t = {
   name : string;
   bundle_id : string;
@@ -9,10 +23,8 @@ type t = {
   description : string;
   long_description : string option;
   categories : string list;
-  maintainer : string;
-  depends : string list;
-  copyright : string option;
-  changelog : string option;
+  linux : linux option;
+  macos : macos option;
 }
 
 let error fmt = Printf.ksprintf (fun s -> invalid_arg s) fmt
@@ -21,7 +33,7 @@ let fields context = function
   | List xs ->
       List.map
         (function
-          | List (Atom "linux" :: values) -> ("linux", List values)
+          | List (Atom ("linux" | "macos" as key) :: values) -> (key, List values)
           | List [ Atom key; value ] -> (key, value)
           | _ -> error "%s: expected (field value)" context)
         xs
@@ -47,6 +59,12 @@ let optional xs key =
   | None -> None
   | Some (Atom s) -> Some s
   | Some _ -> error "%s: expected a string" key
+
+let boolean xs key =
+  match List.assoc_opt key xs with
+  | None | Some (Atom "false") -> false
+  | Some (Atom "true") -> true
+  | Some _ -> error "%s: expected true or false" key
 
 let strings xs key =
   match List.assoc_opt key xs with
@@ -86,7 +104,7 @@ let validate_version v =
      not (String.for_all
        (fun c -> is_lower c || is_upper c || is_digit c ||
                  List.mem c [ '.'; '+'; '-'; '~'; ':' ]) v)
-  then error "invalid Debian version"
+  then error "invalid version"
 
 let validate_dependency s =
   let n = String.length s in
@@ -110,42 +128,73 @@ let validate_maintainer s =
       then error "maintainer must be in the form Name <email>"
   | _ -> error "maintainer must be in the form Name <email>"
 
+let numeric_version key s =
+  let parts = String.split_on_char '.' s in
+  if List.length parts > 3 ||
+     not (List.for_all (fun part -> part <> "" && String.for_all is_digit part) parts)
+  then error "%s must contain one to three numeric components" key
+
 let of_sexp = function
   | List (Atom "app" :: raw_fields) ->
       let xs = fields "app" (List raw_fields) in
       check_fields "app"
         [ "name"; "bundle_id"; "version"; "executable"; "icon";
-          "description"; "long_description"; "categories"; "linux" ] xs;
+          "description"; "long_description"; "categories"; "linux"; "macos" ] xs;
       let linux =
         match List.assoc_opt "linux" xs with
-        | Some x -> fields "linux" x
-        | None -> error "missing field linux"
+        | None -> None
+        | Some x ->
+            let values = fields "linux" x in
+            check_fields "linux"
+              [ "maintainer"; "depends"; "copyright"; "changelog"; "manpage"; "strip" ] values;
+            let linux = {
+              maintainer = required values "maintainer"; depends = strings values "depends";
+              copyright = optional values "copyright"; changelog = optional values "changelog";
+              manpage = optional values "manpage"; strip = boolean values "strip";
+            } in
+            validate_maintainer linux.maintainer;
+            List.iter validate_dependency linux.depends;
+            Option.iter (text "copyright") linux.copyright;
+            Option.iter (text "changelog") linux.changelog;
+            Option.iter (text "manpage") linux.manpage;
+            Some linux
       in
-      check_fields "linux" [ "maintainer"; "depends"; "copyright"; "changelog" ] linux;
+      let macos =
+        match List.assoc_opt "macos" xs with
+        | None -> None
+        | Some x ->
+            let values = fields "macos" x in
+            check_fields "macos" [ "min_version"; "icon" ] values;
+            let macos = {
+              min_version = required values "min_version";
+              icon = optional values "icon";
+            } in
+            numeric_version "min_version" macos.min_version;
+            Option.iter (fun s ->
+              text "macos icon" s;
+              if not (Filename.check_suffix s ".icns") then error "macos icon must be an .icns file"
+            ) macos.icon;
+            Some macos
+      in
       let m = {
         name = required xs "name"; bundle_id = required xs "bundle_id";
         version = required xs "version"; executable = required xs "executable";
         icon = optional xs "icon"; description = required xs "description";
         long_description = optional xs "long_description";
         categories = strings xs "categories";
-        maintainer = required linux "maintainer"; depends = strings linux "depends";
-        copyright = optional linux "copyright"; changelog = optional linux "changelog";
+        linux; macos;
       } in
       text "name" m.name;
       text "description" m.description;
       Option.iter (long_text "long_description") m.long_description;
       text "executable" m.executable;
-      Option.iter (text "copyright") m.copyright;
-      Option.iter (text "changelog") m.changelog;
       Option.iter (fun s ->
         text "icon" s;
         if not (Filename.check_suffix s ".svg") then error "icon must be an SVG file"
       ) m.icon;
       validate_id m.bundle_id;
       validate_version m.version;
-      validate_maintainer m.maintainer;
       List.iter validate_category m.categories;
-      List.iter validate_dependency m.depends;
       m
   | _ -> error "manifest must have an (app ...) root"
 

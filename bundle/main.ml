@@ -2,10 +2,10 @@ let () =
   let manifest = ref "bundle.sexp" in
   let output = ref None in
   let command = ref None in
-  let usage = "ocaml-bundle deb --manifest bundle.sexp --output package.deb" in
+  let usage = "ocaml-bundle (deb|app|dmg) --manifest bundle.sexp --output PATH" in
   let options = [
     "--manifest", Arg.Set_string manifest, "PATH  manifest (default: bundle.sexp)";
-    "--output", Arg.String (fun s -> output := Some s), "PATH  output .deb (must not exist)";
+    "--output", Arg.String (fun s -> output := Some s), "PATH  output (must not exist)";
   ] in
   Arg.parse options
     (fun s -> match !command with
@@ -13,10 +13,13 @@ let () =
       | Some _ -> raise (Arg.Bad "only one command is supported"))
     usage;
   match !command, !output with
-  | Some "deb", Some path ->
+  | Some (("deb" | "app" | "dmg") as command), Some path ->
       (try
          let m = Bundle.Manifest.load !manifest in
-         Bundle.Deb.build ~manifest_path:!manifest ~output:path m;
+         (match command with
+          | "deb" -> Bundle.Deb.build ~manifest_path:!manifest ~output:path m
+          | "app" -> Bundle.Macos.build ~manifest_path:!manifest ~output:path m
+          | _ -> Bundle.Macos.build_dmg ~manifest_path:!manifest ~output:path m);
          Printf.printf "Created %s\n%!" path
        with exn ->
          Printf.eprintf "ocaml-bundle: %s\n%!" (Printexc.to_string exn);

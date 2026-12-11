@@ -8,7 +8,7 @@
 | `runner-threads/` | `owebview-runner-threads` | bounded thread pool |
 | `runner-eio/` | `owebview-runner-eio` | Eio on a background domain, fiber per RPC, cancel on close |
 | `scheme/` | `owebview-scheme` | platform URI hooks, embedded/dev assets, dynamic binary responses, origin and navigation guards |
-| `bundle/` | `ocaml-bundle` | initial Linux `.deb` packager |
+| `bundle/` | `ocaml-bundle` | initial Linux `.deb` and macOS `.app`/`.dmg` packager |
 
 `Host.Make` takes any module with `init/bind/return/eval/dispatch`; wire it to
 `owebview` once installed. Router tests run with `dune test`; IPC/runner tests
@@ -78,6 +78,8 @@ machine's architecture. It requires `dpkg`, `dpkg-deb`, `dpkg-shlibdeps`
   (maintainer "Package Maintainers <maintainers@example.invalid>")
   (copyright "packaging/copyright")
   (changelog "packaging/changelog")
+  (manpage "packaging/myapp.1")
+  (strip true)
   (depends ("libwebkit2gtk-4.1-0" "libgtk-3-0"))))
 ```
 
@@ -103,10 +105,43 @@ target distribution and review the generated dependencies.
 
 The optional `long_description` supports paragraphs separated by blank lines.
 `copyright` and `changelog` are paths to existing metadata files; the latter
-is compressed when packaged. Supply accurate metadata for a release. This
-initial packager does not provide manual pages or strip binaries and does not
-guarantee Debian-policy compliance.
+is compressed when packaged. Optional `manpage` supplies an uncompressed
+section 1 manual page, installed as `/usr/share/man/man1/<bundle_id>.1.gz`.
+`(strip true)` strips the packaged copy with `strip --strip-unneeded`; it
+defaults to `false` to preserve debugging information. Supply accurate
+metadata for a release; the tool does not guarantee Debian-policy compliance.
 
-Not yet done: macOS/Windows bundlers and signing, Linux formats other than
-`.deb`, release CI, Lwt runner, streaming channels, and Phase 5 OS capability
-packages.
+## macOS app packaging
+
+On macOS, `ocaml-bundle app` creates an unsigned `.app` from a prebuilt
+Mach-O executable:
+
+```lisp
+(app
+ (name "My App")
+ (bundle_id "org.example.myapp")
+ (version "0.1.0")
+ (executable "_build/default/bin/myapp.exe")
+ (description "A local desktop application")
+ (macos
+  (min_version "13.0")
+  (icon "packaging/myapp.icns")))
+```
+
+```sh
+dune exec ocaml-bundle -- app --manifest bundle.sexp --output MyApp.app
+dune exec ocaml-bundle -- dmg --manifest bundle.sexp --output MyApp.dmg
+```
+
+The icon is optional and must already be an `.icns` file. Neither output may
+already exist; the binary is installed under `Contents/MacOS/<bundle_id>`.
+Versions must contain one to three numeric components. `otool` checks every
+Mach-O slice and rejects direct non-system dynamic-library references; the
+tool does not bundle libraries or discover libraries loaded dynamically at
+runtime. A manifest may contain both `linux` and `macos` sections; the root
+SVG `icon`, `categories` and `long_description` apply only to Debian packages.
+The `.dmg` contains the unsigned `.app` and is created using `hdiutil`. Signing,
+notarization and icon conversion are not implemented.
+
+Not yet done: Windows bundling and signing, Linux formats other than `.deb`,
+release CI, Lwt runner, streaming channels, and Phase 5 OS capability packages.
