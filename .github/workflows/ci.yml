@@ -51,6 +51,16 @@ jobs:
           nuget install Microsoft.Web.WebView2 -OutputDirectory $dir
           $pkg = (Get-ChildItem $dir -Directory | Where-Object Name -like 'Microsoft.Web.WebView2.*' | Select-Object -First 1).FullName -replace '\\','/'
           echo "MICROSOFT_WEB_WEBVIEW2=$pkg" >> $env:GITHUB_ENV
+      # The runner's Strawberry Perl ships a broken `pkg-config` script that
+      # makes bytesrw's build fail (it probes zlib, which we do not use).
+      # Shadow it with a no-op stub.
+      - name: Stub pkg-config
+        shell: pwsh
+        run: |
+          $d = "$env:RUNNER_TEMP\stubbin"
+          New-Item -ItemType Directory -Force $d | Out-Null
+          [IO.File]::WriteAllText("$d\pkg-config", "#!/bin/sh`nexit 0`n")
+          echo $d >> $env:GITHUB_PATH
       - run: opam pin add owebview $env:OWEBVIEW_GIT --no-action -y
         shell: pwsh
       - run: opam install -y owebview jsont bytesrw brr
