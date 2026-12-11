@@ -1,0 +1,16 @@
+(library
+ (name bundle)
+ (modules manifest deb)
+ (libraries sexplib unix))
+
+(executable
+ (name main)
+ (public_name ocaml-bundle)
+ (package ocaml-bundle)
+ (modules main)
+ (libraries bundle))
+
+(test
+ (name test_manifest)
+ (modules test_manifest)
+ (libraries bundle sexplib unix alcotest))

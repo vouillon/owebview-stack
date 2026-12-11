@@ -12,3 +12,5 @@
  (depends (ocaml (>= 5.1)) owebview-ipc (eio_main (>= 1.0))))
 (package (name owebview-scheme) (synopsis "Custom app:// URI scheme, asset router and embedder for owebview")
  (depends (ocaml (>= 5.1)) owebview))
+(package (name ocaml-bundle) (synopsis "Package OCaml desktop applications")
+ (depends (ocaml (>= 5.1)) sexplib (alcotest :with-test)))

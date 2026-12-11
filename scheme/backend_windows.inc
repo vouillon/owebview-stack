@@ -120,7 +120,20 @@ static bool backend_register(void *controller_, const char *, ctx_t *c, std::str
   h->ctx = c;
   h->env = env;
   EventRegistrationToken tok;
-  if (FAILED(wv->AddWebResourceRequestedFilter(kFilter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)) ||
+  HRESULT filter_result;
+#if defined(__ICoreWebView2_22_INTERFACE_DEFINED__)
+  ICoreWebView2_22 *wv22 = nullptr;
+  if (SUCCEEDED(wv->QueryInterface(IID_ICoreWebView2_22, (void **)&wv22)) && wv22) {
+    filter_result = wv22->AddWebResourceRequestedFilterWithRequestSourceKinds(
+        kFilter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+        COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_DOCUMENT);
+    wv22->Release();
+  } else
+#endif
+  {
+    filter_result = wv->AddWebResourceRequestedFilter(kFilter, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
+  }
+  if (FAILED(filter_result) ||
       FAILED(wv->add_WebResourceRequested(h, &tok))) {
     err = "cannot install WebResourceRequested handler";
     return false;

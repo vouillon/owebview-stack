@@ -18,7 +18,9 @@ try {
     return previousReply.call(this, id, status, result);
   };
   const frameMessage = new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("frame probe timeout")), 10000);
+    let loaded = false;
+    iframe.addEventListener("load", () => { loaded = true; });
+    const timer = setTimeout(() => reject(new Error(`frame probe timeout (load event: ${loaded})`)), 10000);
     window.addEventListener("message", function onMessage(event) {
       if (event.source !== iframe.contentWindow || event.data?.kind !== "frame-probe") return;
       clearTimeout(timer);

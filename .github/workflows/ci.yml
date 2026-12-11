@@ -16,12 +16,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Linux system deps
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev xvfb pkg-config
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev xvfb pkg-config dpkg-dev binutils
       - uses: ocaml/setup-ocaml@v3
         with:
           ocaml-compiler: "5.3"
       - run: opam pin add owebview $OWEBVIEW_GIT --no-action -y
-      - run: opam install -y owebview jsont bytesrw brr eio_main alcotest mirage-crypto-rng
+      - run: opam install -y owebview jsont bytesrw brr eio_main alcotest mirage-crypto-rng sexplib
       - run: opam exec -- dune build
       # Tier 1: headless unit tests
       - run: opam exec -- dune test
@@ -59,6 +59,26 @@ jobs:
       - name: Gallery integration test (macOS)
         if: runner.os == 'macOS'
         run: opam exec -- dune exec examples/phase3-gallery/gallery_selftest.exe
+      - name: Package and run gallery self-test (Linux)
+        if: runner.os == 'Linux'
+        env:
+          GDK_BACKEND: x11
+          G_DEBUG: fatal-criticals
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          cat > "$RUNNER_TEMP/bundle.sexp" <<EOF
+          (app (name "Gallery Test") (bundle_id "org.example.gallerytest")
+            (version "0.1.0-1")
+            (executable "$GITHUB_WORKSPACE/_build/default/examples/phase3-gallery/gallery_selftest.exe")
+            (description "Gallery integration test")
+            (linux (maintainer "Test Maintainer <test@example.invalid>")
+              (depends ("libwebkit2gtk-4.1-0" "libgtk-3-0"))))
+          EOF
+          opam exec -- dune exec ocaml-bundle -- deb --manifest "$RUNNER_TEMP/bundle.sexp" --output "$RUNNER_TEMP/gallery-test.deb"
+          dpkg-deb --info "$RUNNER_TEMP/gallery-test.deb"
+          dpkg-deb --extract "$RUNNER_TEMP/gallery-test.deb" "$RUNNER_TEMP/gallery-extracted"
+          opam exec -- xvfb-run -a timeout 90 "$RUNNER_TEMP/gallery-extracted/usr/bin/org.example.gallerytest"
 
   windows:
     runs-on: windows-latest
@@ -87,8 +107,9 @@ jobs:
           echo $d >> $env:GITHUB_PATH
       - run: opam pin add owebview $env:OWEBVIEW_GIT --no-action -y
         shell: pwsh
-      - run: opam install -y owebview jsont bytesrw brr eio_main alcotest mirage-crypto-rng
-      - run: opam exec -- dune build ./examples/scheme-selftest/main.exe ./examples/phase3-gallery/main.exe ./examples/phase3-gallery/gallery_selftest.exe ./examples/phase3-gallery/test_gallery.exe ./test/test_ipc_origin.exe
+      - run: opam install -y owebview jsont bytesrw brr eio_main alcotest mirage-crypto-rng sexplib
+      - run: opam exec -- dune build ./bundle/main.exe ./bundle/test_manifest.exe ./examples/scheme-selftest/main.exe ./examples/phase3-gallery/main.exe ./examples/phase3-gallery/gallery_selftest.exe ./examples/phase3-gallery/test_gallery.exe ./test/test_ipc_origin.exe
+      - run: opam exec -- dune exec ./bundle/test_manifest.exe
       - run: opam exec -- dune exec examples/phase3-gallery/test_gallery.exe
       - name: WebView integration test
         shell: pwsh
