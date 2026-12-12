@@ -65,6 +65,11 @@ Run the `ci` workflow manually with a numeric version, or push a numeric tag
 such as `v1.2.3`, to build and test the gallery. Download its Linux `.deb`,
 macOS `.dmg`, and Windows NSIS installer from that run's artifacts. Other tags
 do not produce packages. This does not publish a GitHub Release.
+Each artifact includes a SHA-256 checksum file; on Linux use
+`sha256sum -c gallery-linux.sha256`, and on macOS use
+`shasum -a 256 -c gallery-macos.sha256` from the download directory. On
+Windows, compare `Get-FileHash -Algorithm SHA256 gallery-windows-setup.exe`
+with `gallery-windows.sha256`. These checks detect corruption, not authenticity.
 These are example packages: the Linux maintainer metadata is a placeholder,
 the macOS and Windows packages are unsigned, macOS is not notarized, and the
 Windows package requires WebView2 to be installed separately. Linux packages

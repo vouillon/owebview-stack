@@ -149,12 +149,15 @@ jobs:
           EOF
           opam exec -- dune exec ocaml-bundle -- deb --manifest "$RUNNER_TEMP/gallery-release.sexp" --output "$RUNNER_TEMP/gallery-linux.deb"
           dpkg-deb --info "$RUNNER_TEMP/gallery-linux.deb"
+          (cd "$RUNNER_TEMP" && sha256sum gallery-linux.deb > gallery-linux.sha256 && sha256sum --check gallery-linux.sha256)
       - name: Upload gallery (Linux)
         if: runner.os == 'Linux' && steps.gallery_version.outputs.version != ''
         uses: actions/upload-artifact@v4
         with:
           name: gallery-linux
-          path: ${{ runner.temp }}/gallery-linux.deb
+          path: |
+            ${{ runner.temp }}/gallery-linux.deb
+            ${{ runner.temp }}/gallery-linux.sha256
           if-no-files-found: error
       - name: Package gallery (macOS)
         if: runner.os == 'macOS' && steps.gallery_version.outputs.version != ''
@@ -170,12 +173,15 @@ jobs:
           EOF
           opam exec -- dune exec ocaml-bundle -- dmg --manifest "$RUNNER_TEMP/gallery-release.sexp" --output "$RUNNER_TEMP/gallery-macos.dmg"
           hdiutil verify "$RUNNER_TEMP/gallery-macos.dmg"
+          (cd "$RUNNER_TEMP" && shasum -a 256 gallery-macos.dmg > gallery-macos.sha256 && shasum -a 256 -c gallery-macos.sha256)
       - name: Upload gallery (macOS)
         if: runner.os == 'macOS' && steps.gallery_version.outputs.version != ''
         uses: actions/upload-artifact@v4
         with:
           name: gallery-macos
-          path: ${{ runner.temp }}/gallery-macos.dmg
+          path: |
+            ${{ runner.temp }}/gallery-macos.dmg
+            ${{ runner.temp }}/gallery-macos.sha256
           if-no-files-found: error
 
   windows:
@@ -377,10 +383,15 @@ jobs:
           $output = Join-Path $env:RUNNER_TEMP "gallery-windows-setup.exe"
           opam exec -- dune exec ocaml-bundle -- nsis --manifest $manifestPath --output $output
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash -Algorithm SHA256 $output).Hash.ToLowerInvariant()
+          $checksum = Join-Path $env:RUNNER_TEMP "gallery-windows.sha256"
+          [IO.File]::WriteAllText($checksum, "$hash  gallery-windows-setup.exe`n", [Text.Encoding]::ASCII)
       - name: Upload gallery (Windows)
         if: steps.gallery_version.outputs.version != ''
         uses: actions/upload-artifact@v4
         with:
           name: gallery-windows
-          path: ${{ runner.temp }}\gallery-windows-setup.exe
+          path: |
+            ${{ runner.temp }}\gallery-windows-setup.exe
+            ${{ runner.temp }}\gallery-windows.sha256
           if-no-files-found: error
