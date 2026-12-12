@@ -9,6 +9,7 @@
 | `runner-eio/` | `owebview-runner-eio` | Eio on a background domain, fiber per RPC, cancel on close |
 | `scheme/` | `owebview-scheme` | platform URI hooks, embedded/dev assets, dynamic binary responses, origin and navigation guards |
 | `bundle/` | `ocaml-bundle` | initial Linux `.deb`, macOS `.app`/`.dmg`, and Windows NSIS packager |
+| `secrets/` | `os-secrets` | system credential storage for binary secrets |
 
 `Host.Make` takes any module with `init/bind/return/eval/dispatch`; wire it to
 `owebview` once installed. Router tests run with `dune test`; IPC/runner tests
@@ -52,6 +53,32 @@ selected images as raw binary responses. Run it with
 `TAURI_LITE_IMAGE_DIR`, or select a directory using **File > Open folder...**
 or the Open folder button. Refresh using the menu or button; individual
 images are capped at 128 MiB. The native folder dialog runs on the GUI thread.
+
+## System credentials
+
+The standalone `os-secrets` package stores binary secrets in the current
+user's Keychain (macOS), Secret Service (Linux), or Credential Manager
+(Windows):
+
+```ocaml
+Os_secrets.set ~service:"my-app" ~account:"alice" (Bytes.of_string "example");
+let secret = Os_secrets.get ~service:"my-app" ~account:"alice" in
+Os_secrets.delete ~service:"my-app" ~account:"alice";
+secret
+```
+
+`set` replaces an existing entry, `get` returns `None` when absent, and
+`delete` succeeds if absent. Service and account are nonempty byte strings of
+up to 512 bytes; secrets may contain any bytes and are limited to 2560 bytes.
+Identifiers are namespaced but are metadata, not secrets. OS failures raise
+`Failure`. Calls are synchronous and may block or prompt to unlock a keyring:
+run them off the GUI thread. Secret values can remain in OCaml-managed memory;
+the library does not guarantee erasure.
+
+On Linux, building requires `pkg-config` and libsecret development files
+(for example `libsecret-1-dev` on Debian/Ubuntu). At runtime an available,
+unlocked Secret Service collection is required. The OS controls access and
+persistence; applications should handle locked or unavailable stores.
 
 The gallery has catalog unit tests (`dune exec
 ./examples/phase3-gallery/test_gallery.exe`) and a self-terminating WebView

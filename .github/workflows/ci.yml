@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Linux system deps
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev xvfb pkg-config dpkg-dev binutils
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libsecret-1-dev gnome-keyring xvfb pkg-config dpkg-dev binutils
       - uses: ocaml/setup-ocaml@v3
         with:
           ocaml-compiler: "5.3"
@@ -34,6 +34,47 @@ jobs:
       - run: opam exec -- dune build
       # Tier 1: headless unit tests
       - run: opam exec -- dune test
+      - name: Secret Service integration test
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        run: |
+          mkdir -p "$RUNNER_TEMP/secrets-data" "$RUNNER_TEMP/secrets-runtime"
+          chmod 700 "$RUNNER_TEMP/secrets-runtime"
+          export XDG_DATA_HOME="$RUNNER_TEMP/secrets-data"
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/secrets-runtime"
+          export OS_SECRETS_TEST_INTEGRATION=1
+          dbus-run-session -- bash -c '
+            printf "ci-test-password\n" | gnome-keyring-daemon --unlock --foreground --components=secrets > "$XDG_RUNTIME_DIR/keyring.log" 2>&1 &
+            pid=$!
+            trap "kill $pid 2>/dev/null || true; wait $pid 2>/dev/null || true" EXIT
+            sleep 2
+            kill -0 "$pid" || { cat "$XDG_RUNTIME_DIR/keyring.log"; exit 1; }
+            opam exec -- dune exec ./secrets/test_secrets.exe
+          '
+          DBUS_SESSION_BUS_ADDRESS="unix:path=$RUNNER_TEMP/no-secret-service" \
+            OS_SECRETS_TEST_INTEGRATION=0 OS_SECRETS_TEST_UNAVAILABLE=1 \
+            opam exec -- dune exec ./secrets/test_secrets.exe
+      - name: Keychain integration test
+        if: runner.os == 'macOS'
+        timeout-minutes: 3
+        run: |
+          keychain="$RUNNER_TEMP/os-secrets-test.keychain-db"
+          original_default="$(security default-keychain -d user | sed 's/^ *"//;s/"$//')"
+          original_keychains=()
+          while IFS= read -r line; do
+            original_keychains+=("$(printf '%s' "$line" | sed 's/^ *"//;s/"$//')")
+          done < <(security list-keychains -d user)
+          cleanup() {
+            security list-keychains -d user -s "${original_keychains[@]}" || true
+            security default-keychain -d user -s "$original_default" || true
+            security delete-keychain "$keychain" || true
+          }
+          trap cleanup EXIT
+          security create-keychain -p ci-test-password "$keychain"
+          security unlock-keychain -p ci-test-password "$keychain"
+          security list-keychains -d user -s "$keychain"
+          security default-keychain -d user -s "$keychain"
+          OS_SECRETS_TEST_INTEGRATION=1 opam exec -- dune exec ./secrets/test_secrets.exe
       # Tier 2: self-terminating WebView integration binary (exit 0 / 1)
       - name: WebView integration test (Linux, under Xvfb)
         if: runner.os == 'Linux'
@@ -246,7 +287,11 @@ jobs:
           & $csc /nologo /target:exe "/out:$exe" $source
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           echo "OCAML_BUNDLE_TEST_WV2_FAKE=$exe" >> $env:GITHUB_ENV
-      - run: opam exec -- dune build ./bundle/main.exe ./bundle/test_manifest.exe ./examples/scheme-selftest/main.exe ./examples/phase3-gallery/main.exe ./examples/phase3-gallery/gallery_selftest.exe ./examples/phase3-gallery/test_gallery.exe ./test/test_ipc_origin.exe
+      - run: opam exec -- dune build ./bundle/main.exe ./bundle/test_manifest.exe ./examples/scheme-selftest/main.exe ./examples/phase3-gallery/main.exe ./examples/phase3-gallery/gallery_selftest.exe ./examples/phase3-gallery/test_gallery.exe ./test/test_ipc_origin.exe ./secrets/test_secrets.exe
+      - name: Credential Manager integration test
+        env:
+          OS_SECRETS_TEST_INTEGRATION: "1"
+        run: opam exec -- dune exec ./secrets/test_secrets.exe
       - run: opam exec -- dune exec ./bundle/test_manifest.exe
         env:
           OCAML_BUNDLE_TEST_REAL_NSIS: "1"

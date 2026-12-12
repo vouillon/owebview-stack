@@ -14,3 +14,5 @@
  (depends (ocaml (>= 5.1)) owebview))
 (package (name ocaml-bundle) (synopsis "Package OCaml desktop applications")
  (depends (ocaml (>= 5.1)) sexplib (alcotest :with-test)))
+(package (name os-secrets) (synopsis "Cross-platform system credential storage")
+ (depends (ocaml (>= 5.1)) (alcotest :with-test)))
