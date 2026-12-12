@@ -27,6 +27,7 @@ type t = {
   linux : linux option;
   macos : macos option;
   windows : bool;
+  windows_webview2_bootstrapper : string option;
 }
 
 let error fmt = Printf.ksprintf (fun s -> invalid_arg s) fmt
@@ -180,12 +181,15 @@ let of_sexp = function
             ) macos.icon;
             Some macos
       in
-      let windows =
+      let windows, windows_webview2_bootstrapper =
         match List.assoc_opt "windows" xs with
-        | None -> false
+        | None -> false, None
         | Some x ->
-            check_fields "windows" [] (fields "windows" x);
-            true
+            let values = fields "windows" x in
+            check_fields "windows" [ "webview2_bootstrapper" ] values;
+            let bootstrapper = optional values "webview2_bootstrapper" in
+            Option.iter (text "webview2_bootstrapper") bootstrapper;
+            true, bootstrapper
       in
       let m = {
         name = required xs "name"; bundle_id = required xs "bundle_id";
@@ -193,7 +197,7 @@ let of_sexp = function
         icon = optional xs "icon"; description = required xs "description";
         long_description = optional xs "long_description";
         categories = strings xs "categories";
-        linux; macos; windows;
+        linux; macos; windows; windows_webview2_bootstrapper;
       } in
       text "name" m.name;
       text "description" m.description;

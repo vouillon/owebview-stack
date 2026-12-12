@@ -43,12 +43,52 @@ let script (m : Manifest.t) =
     fail "Windows app name must be UTF-8 and cannot contain $ or double quotes";
   let id = m.bundle_id in
   let key = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" ^ id in
+  let webview2_check =
+    match m.windows_webview2_bootstrapper with
+    | None -> "", ""
+    | Some _ ->
+        let client = "Software\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" in
+        let read hive label =
+          Printf.sprintf
+            "  ReadRegStr $0 %s \"%s\" \"pv\"\n  StrCmp $0 \"\" %s\n  ${VersionCompare} \"$0\" \"0.0.0.0\" $1\n  StrCmp $1 \"1\" found\n%s:\n"
+            hive client label label
+        in
+        let functions =
+          "!include \"WordFunc.nsh\"\nFunction CheckWebView2\n  SetRegView 32\n" ^
+          read "HKLM" "check_user" ^
+          read "HKCU" "not_found" ^
+          "  StrCpy $R0 0\n  Return\nfound:\n  StrCpy $R0 1\nFunctionEnd\n"
+        in
+        let install = {|
+  Call CheckWebView2
+  StrCmp $R0 1 webview2_ready
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  ClearErrors
+  File /oname=webview2-setup.exe "webview2-setup.exe"
+  IfErrors webview2_failed
+  ClearErrors
+  ExecWait '"$PLUGINSDIR\webview2-setup.exe" /silent /install' $0
+  IfErrors webview2_failed
+  StrCmp $0 0 0 webview2_failed
+  Call CheckWebView2
+  StrCmp $R0 1 webview2_ready
+webview2_failed:
+  SetErrorLevel 1
+  MessageBox MB_OK|MB_ICONSTOP "WebView2 Runtime installation failed." /SD IDOK
+  Abort
+webview2_ready:
+|} in
+        functions, install
+  in
+  let functions, webview2_install = webview2_check in
   "\xef\xbb\xbfUnicode true\n" ^
+  functions ^
   Printf.sprintf "Name \"%s\"\n" m.name ^
   "OutFile \"installer.exe\"\n" ^
   Printf.sprintf "InstallDir \"$LOCALAPPDATA\\Programs\\%s\"\n" id ^
   "RequestExecutionLevel user\nPage directory\nPage instfiles\nUninstPage uninstConfirm\nUninstPage instfiles\n" ^
-  "Section\n  SetShellVarContext current\n  SetOutPath \"$INSTDIR\"\n" ^
+  "Section\n  SetShellVarContext current\n" ^ webview2_install ^ "  SetOutPath \"$INSTDIR\"\n" ^
   Printf.sprintf "  File /oname=%s.exe \"program.exe\"\n" id ^
   Printf.sprintf "  WriteUninstaller \"$INSTDIR\\uninstall-%s.exe\"\n" id ^
   Printf.sprintf "  CreateDirectory \"$SMPROGRAMS\\%s\"\n" id ^
@@ -104,6 +144,12 @@ let package ?signing ?(sign_app = false) ~manifest_path ~output (m : Manifest.t)
   in
   if (Unix.stat source).Unix.st_kind <> Unix.S_REG then fail "executable is not a regular file";
   check_executable source;
+  let bootstrapper = Option.map (fun path ->
+    let path = if Filename.is_relative path then Filename.concat (Filename.dirname manifest_path) path else path in
+    if (Unix.stat path).Unix.st_kind <> Unix.S_REG then fail "WebView2 bootstrapper is not a regular file";
+    check_executable path;
+    path
+  ) m.windows_webview2_bootstrapper in
   let nsi = script m in
   let parent = Filename.dirname output in
   let parent = if Filename.is_relative parent then Filename.concat (Sys.getcwd ()) parent else parent in
@@ -111,6 +157,7 @@ let package ?signing ?(sign_app = false) ~manifest_path ~output (m : Manifest.t)
   Fun.protect ~finally:(fun () -> Deb.remove_tree temp) (fun () ->
     let program = Filename.concat temp "program.exe" in
     Deb.copy source program 0o755;
+    Option.iter (fun path -> Deb.copy path (Filename.concat temp "webview2-setup.exe") 0o755) bootstrapper;
     if sign_app then Option.iter (fun signing -> sign signing program) signing;
     Deb.write (Filename.concat temp "installer.nsi") nsi;
     let cwd = Sys.getcwd () in

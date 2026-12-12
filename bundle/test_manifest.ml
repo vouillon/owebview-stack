@@ -30,7 +30,10 @@ let test_valid () =
     {|(app (name "Windows Test") (bundle_id "org.example.test") (version "1.0")
        (executable "program.exe") (description "test") (windows))|}) in
   Alcotest.(check bool) "windows section" true windows_only.windows;
-  Alcotest.(check bool) "no linux section" true (Option.is_none windows_only.linux)
+  Alcotest.(check bool) "no linux section" true (Option.is_none windows_only.linux);
+  let windows = parse {|(windows (webview2_bootstrapper "setup.exe"))|} in
+  Alcotest.(check (option string)) "WebView2 bootstrapper"
+    (Some "setup.exe") windows.windows_webview2_bootstrapper
 
 let test_invalid () =
   List.iter (fun (label, field) -> rejects label (manifest field)) [
@@ -75,6 +78,9 @@ let test_invalid () =
     {|(app (name "x") (bundle_id "org.example.x") (version "1")
        (executable "/bin/true") (description "ok")
        (windows (webview2_mode evergreen_bootstrapper)))|};
+    {|(app (name "x") (bundle_id "org.example.x") (version "1")
+       (executable "/bin/true") (description "ok")
+       (windows (webview2_bootstrapper "")))|};
   ]
 
 let command_output program args =
@@ -502,9 +508,10 @@ if grep -q '<string>Accepted</string>' "$6"; then echo Accepted; else echo Inval
           "profile", Some (Bundle.Macos.signing ~identity:"Developer ID Application: Example" ~timestamp:false);
           "-bad", Some signing;
         ];
+        Bundle.Deb.write (path "program") "test executable";
         let m = Bundle.Manifest.of_sexp (Sexplib.Sexp.of_string
           {|(app (name "Test") (bundle_id "org.example.test")
-             (version "1.0") (executable "/bin/true") (description "test")
+             (version "1.0") (executable "program") (description "test")
              (macos (min_version "13.0")))|}) in
         let mac = Option.get m.macos in
         let create_app output = Bundle.Macos.assemble ~signing ~notary_profile:"profile with spaces"
@@ -581,6 +588,13 @@ let test_windows_validation () =
   let nsi = Bundle.Windows.script m in
   Alcotest.(check bool) "per-user install" true (contains nsi "RequestExecutionLevel user");
   Alcotest.(check bool) "nonrecursive uninstall" false (contains nsi "RMDir /r");
+  Alcotest.(check bool) "no default bootstrapper" false (contains nsi "webview2-setup.exe");
+  let with_runtime = Bundle.Windows.script
+      { m with windows_webview2_bootstrapper = Some "bootstrapper.exe" } in
+  Alcotest.(check bool) "runtime checked for machine and user" true
+    (contains with_runtime "ReadRegStr $0 HKLM" && contains with_runtime "ReadRegStr $0 HKCU");
+  Alcotest.(check bool) "bootstrapper failure aborts installation" true
+    (contains with_runtime "IfErrors webview2_failed" && contains with_runtime "SetErrorLevel 1");
   (match Bundle.Windows.script { m with name = "bad ${INJECTION}" } with
    | _ -> Alcotest.fail "accepted an NSIS preprocessor injection"
    | exception Failure _ -> ());
@@ -624,6 +638,19 @@ let test_windows_packaging () =
       let actual = Fun.protect ~finally:(fun () -> close_in_noerr ic)
           (fun () -> really_input_string ic (in_channel_length ic)) in
       Alcotest.(check string) "binary output preserved" payload actual;
+      Bundle.Deb.write (path "runtime with spaces.exe") payload;
+      let runtime_manifest = { m with windows_webview2_bootstrapper = Some "runtime with spaces.exe" } in
+      Bundle.Deb.write compiler
+        "#!/bin/sh\ncmp program.exe webview2-setup.exe || exit 1\ncp program.exe installer.exe\n";
+      Unix.chmod compiler 0o755;
+      Bundle.Windows.package ~manifest_path ~output:(path "runtime-setup.exe") runtime_manifest;
+      Bundle.Deb.write (path "bad-runtime.exe") "not a PE file";
+      (match Bundle.Windows.package ~manifest_path ~output:(path "bad-runtime-setup.exe")
+               { m with windows_webview2_bootstrapper = Some "bad-runtime.exe" } with
+       | () -> Alcotest.fail "accepted invalid WebView2 bootstrapper"
+       | exception Failure _ -> ());
+      Alcotest.(check bool) "invalid bootstrapper not published" false
+        (Sys.file_exists (path "bad-runtime-setup.exe"));
       (match Bundle.Windows.package ~manifest_path ~output m with
        | () -> Alcotest.fail "overwrote an existing installer"
        | exception Unix.Unix_error (Unix.EEXIST, _, _) -> ());
@@ -710,6 +737,124 @@ printf signed >> "$target"
       Alcotest.(check bool) "temporary files removed" false
         (Array.exists (String.starts_with ~prefix:".ocaml-bundle-") (Sys.readdir temp))))
 
+let test_real_nsis () =
+  if Sys.getenv_opt "OCAML_BUNDLE_TEST_REAL_NSIS" = Some "1" then (
+    let temp = Filename.temp_dir "ocaml-bundle-real-nsis-" "" in
+    let path = Filename.concat temp in
+    Fun.protect ~finally:(fun () -> Bundle.Deb.remove_tree temp) (fun () ->
+      let payload = pe_fixture 0x8664 0x20b 2 in
+      Bundle.Deb.write (path "program.exe") payload;
+      Bundle.Deb.write (path "bootstrapper.exe") payload;
+      let m = { (parse "(windows)") with executable = "program.exe";
+        windows_webview2_bootstrapper = Some "bootstrapper.exe" } in
+      let output = path "setup.exe" in
+      Bundle.Windows.package ~manifest_path:(path "bundle.sexp") ~output m;
+      Alcotest.(check bool) "real NSIS installer created" true (Sys.file_exists output)))
+
+let test_windows_runtime_installation () =
+  match Sys.win32, Sys.getenv_opt "OCAML_BUNDLE_TEST_WV2_FAKE" with
+  | true, Some bootstrapper ->
+      let temp_dir = Option.value ~default:(Filename.get_temp_dir_name ()) (Sys.getenv_opt "RUNNER_TEMP") in
+      let temp = Filename.temp_dir ~temp_dir "bundle-wv2-test-" "" in
+      let path = Filename.concat temp in
+      let cwd = Sys.getcwd () in
+      let vars = [ "OCAML_BUNDLE_TEST_WV2_KEY"; "OCAML_BUNDLE_TEST_WV2_MARKER";
+                   "OCAML_BUNDLE_TEST_WV2_MODE" ] in
+      let saved = List.map (fun v -> v, Option.value ~default:"" (Sys.getenv_opt v)) vars in
+      let key = "Software\\ocaml-bundle-test-" ^ Filename.basename temp in
+      let machine_key = key ^ "-machine" in
+      let user_key = key ^ "-user" in
+      let registry key = "HKCU\\" ^ key in
+      let run program args =
+        let pid = Unix.create_process program (Array.of_list (program :: args))
+            Unix.stdin Unix.stdout Unix.stderr in
+        snd (Unix.waitpid [] pid)
+      in
+      let delete_key key =
+        if run "reg.exe" [ "query"; registry key; "/reg:32" ] = Unix.WEXITED 0 then
+          ignore (run "reg.exe" [ "delete"; registry key; "/f"; "/reg:32" ])
+      in
+      let replace text old replacement =
+        let b = Buffer.create (String.length text) in
+        let n = String.length text and m = String.length old in
+        let rec loop i =
+          if i >= n then ()
+          else if i + m <= n && String.sub text i m = old then (
+            Buffer.add_string b replacement; loop (i + m)
+          ) else (Buffer.add_char b text.[i]; loop (i + 1))
+        in
+        loop 0; Buffer.contents b
+      in
+      Fun.protect
+        ~finally:(fun () ->
+          Unix.chdir cwd;
+          delete_key machine_key;
+          delete_key user_key;
+          List.iter (fun (v, value) -> Unix.putenv v value) saved;
+          Bundle.Deb.remove_tree temp)
+        (fun () ->
+          let m = { (parse "(windows)") with windows_webview2_bootstrapper = Some "bootstrapper.exe" } in
+          let generated = Bundle.Windows.script m in
+          let original_key = "Software\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" in
+          let generated = replace generated
+              ("ReadRegStr $0 HKLM \"" ^ original_key ^ "\"")
+              ("ReadRegStr $0 HKCU \"" ^ machine_key ^ "\"") in
+          let generated = replace generated
+              ("ReadRegStr $0 HKCU \"" ^ original_key ^ "\"")
+              ("ReadRegStr $0 HKCU \"" ^ user_key ^ "\"") in
+          Alcotest.(check bool) "runtime checks use isolated registry keys" true
+            (not (contains generated original_key) && contains generated machine_key && contains generated user_key);
+          let marker = "  SetOutPath \"$INSTDIR\"\n" in
+          let rec find i =
+            if i + String.length marker > String.length generated then Alcotest.fail "missing NSIS install section"
+            else if String.sub generated i (String.length marker) = marker then i + String.length marker
+            else find (i + 1)
+          in
+          let script = String.sub generated 0 (find 0) ^
+            "  File /oname=program.exe \"program.exe\"\nSectionEnd\nSection \"Uninstall\"\nSectionEnd\n" in
+          Bundle.Deb.copy bootstrapper (path "webview2-setup.exe") 0o755;
+          Bundle.Deb.copy bootstrapper (path "program.exe") 0o755;
+          Bundle.Deb.write (path "installer.nsi") script;
+          Unix.chdir temp;
+          Bundle.Deb.run "makensis" [ "installer.nsi" ];
+          Unix.chdir cwd;
+          Unix.putenv "OCAML_BUNDLE_TEST_WV2_KEY" user_key;
+          let marker_path = path "called" in
+          Unix.putenv "OCAML_BUNDLE_TEST_WV2_MARKER" marker_path;
+          let install name mode =
+            if Sys.file_exists marker_path then Sys.remove marker_path;
+            Unix.putenv "OCAML_BUNDLE_TEST_WV2_MODE" mode;
+            let directory = path name in
+            let result = run (path "installer.exe") [ "/S"; "/D=" ^ directory ] in
+            result, Sys.file_exists marker_path, Sys.file_exists (Filename.concat directory "program.exe")
+          in
+          let set_version key version =
+            Alcotest.(check bool) "set test runtime version" true
+              (run "reg.exe" [ "add"; registry key; "/v"; "pv"; "/t"; "REG_SZ";
+                               "/d"; version; "/f"; "/reg:32" ] = Unix.WEXITED 0)
+          in
+          set_version machine_key "1.0.0.0";
+          Alcotest.(check bool) "machine runtime skips bootstrapper" true
+            (install "machine-present" "fail" = (Unix.WEXITED 0, false, true));
+          delete_key machine_key;
+          set_version user_key "1.0.0.0";
+          Alcotest.(check bool) "user runtime skips bootstrapper" true
+            (install "user-present" "fail" = (Unix.WEXITED 0, false, true));
+          delete_key user_key;
+          Alcotest.(check bool) "missing runtime invokes bootstrapper" true
+            (install "missing" "success" = (Unix.WEXITED 0, true, true));
+          set_version user_key "0.0.0.0";
+          Alcotest.(check bool) "zero runtime invokes bootstrapper" true
+            (install "zero" "success" = (Unix.WEXITED 0, true, true));
+          delete_key user_key;
+          let status, called, installed = install "failed" "fail" in
+          Alcotest.(check bool) "bootstrapper failure aborts" true
+            (status <> Unix.WEXITED 0 && called && not installed);
+          let status, called, installed = install "no-registration" "missing" in
+          Alcotest.(check bool) "missing registration aborts" true
+            (status <> Unix.WEXITED 0 && called && not installed))
+  | _ -> ()
+
 let () =
   Alcotest.run "bundle" [
     "manifest", [
@@ -731,5 +876,7 @@ let () =
     "windows", [
       Alcotest.test_case "PE and NSIS validation" `Quick test_windows_validation;
       Alcotest.test_case "installer publication" `Quick test_windows_packaging;
+      Alcotest.test_case "real NSIS compilation" `Quick test_real_nsis;
+      Alcotest.test_case "WebView2 installer behavior" `Quick test_windows_runtime_installation;
     ];
   ]

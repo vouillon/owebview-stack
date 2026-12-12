@@ -182,10 +182,22 @@ existing output installer. Uninstall removes only the files and shortcut it
 installed. App names containing `$` or double quotes are currently rejected
 to prevent NSIS script injection.
 
-The installer does not bundle WebView2 or any other runtime dependencies:
-applications using WebView2 require its runtime to be installed separately.
-It does not verify target architecture or support WebView2 bootstrapper
-configuration or file/URL associations.
+By default the installer does not bundle runtime dependencies. To provision
+WebView2, obtain Microsoft's Evergreen Bootstrapper, verify its origin and
+signature, and supply its path relative to the manifest:
+
+```lisp
+(windows (webview2_bootstrapper "packaging/MicrosoftEdgeWebview2Setup.exe"))
+```
+
+The installer checks machine and current-user WebView2 Runtime registrations,
+then runs the bundled bootstrapper only if the runtime is missing. The
+bootstrapper downloads the runtime from Microsoft, so installation requires
+network access when it is absent. Installation fails if bootstrapping fails
+or the runtime is still missing. The bundler checks the bootstrapper is a PE
+executable but does **not** verify its publisher or signature. Without this
+option, install WebView2 separately. Other runtime dependencies, target
+architecture checks, and file/URL associations are not handled.
 
 To sign the installer, put Windows SDK `signtool.exe` on `PATH` and provide
 the 40-digit SHA-1 thumbprint of a code-signing certificate with an accessible

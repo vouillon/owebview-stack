@@ -145,8 +145,37 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $nsis = Join-Path ${env:ProgramFiles(x86)} "NSIS"
           echo $nsis >> $env:GITHUB_PATH
+      - name: Build fake WebView2 bootstrapper
+        shell: pwsh
+        run: |
+          $source = Join-Path $env:RUNNER_TEMP "fake-webview2.cs"
+          $exe = Join-Path $env:RUNNER_TEMP "fake-webview2.exe"
+          @'
+          using System;
+          using System.IO;
+          using Microsoft.Win32;
+          class FakeBootstrapper {
+            static int Main(string[] args) {
+              if (args.Length != 2 || args[0] != "/silent" || args[1] != "/install") return 42;
+              File.WriteAllText(Environment.GetEnvironmentVariable("OCAML_BUNDLE_TEST_WV2_MARKER"), "called");
+              string mode = Environment.GetEnvironmentVariable("OCAML_BUNDLE_TEST_WV2_MODE");
+              if (mode == "fail") return 7;
+              if (mode == "missing") return 0;
+              using (var root = RegistryKey.OpenBaseKey(RegistryHive.CurrentUser, RegistryView.Registry32))
+              using (var key = root.CreateSubKey(Environment.GetEnvironmentVariable("OCAML_BUNDLE_TEST_WV2_KEY")))
+                key.SetValue("pv", "1.0.0.0", RegistryValueKind.String);
+              return 0;
+            }
+          }
+          '@ | Set-Content -Encoding UTF8 $source
+          $csc = Join-Path $env:WINDIR "Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /nologo /target:exe "/out:$exe" $source
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          echo "OCAML_BUNDLE_TEST_WV2_FAKE=$exe" >> $env:GITHUB_ENV
       - run: opam exec -- dune build ./bundle/main.exe ./bundle/test_manifest.exe ./examples/scheme-selftest/main.exe ./examples/phase3-gallery/main.exe ./examples/phase3-gallery/gallery_selftest.exe ./examples/phase3-gallery/test_gallery.exe ./test/test_ipc_origin.exe
       - run: opam exec -- dune exec ./bundle/test_manifest.exe
+        env:
+          OCAML_BUNDLE_TEST_REAL_NSIS: "1"
       - run: opam exec -- dune exec examples/phase3-gallery/test_gallery.exe
       - name: WebView integration test
         shell: pwsh
