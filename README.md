@@ -59,6 +59,16 @@ integration test (`dune exec ./examples/phase3-gallery/gallery_selftest.exe`).
 On headless Linux, run the integration test with `WEBKIT_DISABLE_DMABUF_RENDERER=1
 xvfb-run -a`. The dialog and menu interactions still require manual testing.
 
+## Gallery CI artifacts
+
+Run the `ci` workflow manually with a numeric version to build and test the
+gallery, then download its Linux `.deb`, macOS `.dmg`, and Windows NSIS
+installer from that run's artifacts. This does not publish a GitHub Release.
+These are example packages: the Linux maintainer metadata is a placeholder,
+the macOS and Windows packages are unsigned, macOS is not notarized, and the
+Windows package requires WebView2 to be installed separately. Linux packages
+target the runner distribution and may not work on other distributions.
+
 ## Linux Debian packaging
 
 `ocaml-bundle deb` packages a prebuilt native Linux executable for the build

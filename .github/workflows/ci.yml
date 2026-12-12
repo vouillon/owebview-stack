@@ -1,5 +1,14 @@
 name: ci
-on: [push, pull_request]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Gallery package version (one to three numeric components)"
+        required: true
+        type: string
+        default: "0.1.0"
 
 env:
   OWEBVIEW_GIT: git+https://github.com/korkorran/Owebview.git
@@ -109,6 +118,52 @@ jobs:
           dpkg-deb --info "$RUNNER_TEMP/gallery-test.deb"
           dpkg-deb --extract "$RUNNER_TEMP/gallery-test.deb" "$RUNNER_TEMP/gallery-extracted"
           opam exec -- xvfb-run -a timeout 90 "$RUNNER_TEMP/gallery-extracted/usr/bin/org.example.gallerytest"
+      - name: Package gallery (Linux)
+        if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch'
+        env:
+          GALLERY_VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$GALLERY_VERSION" =~ ^[0-9]{1,9}(\.[0-9]{1,9}){0,2}$ ]] || { echo "Invalid version" >&2; exit 1; }
+          cat > "$RUNNER_TEMP/gallery-release.sexp" <<EOF
+          (app (name "Gallery Example") (bundle_id "org.example.gallery")
+            (version "$GALLERY_VERSION-1")
+            (executable "$GITHUB_WORKSPACE/_build/default/examples/phase3-gallery/main.exe")
+            (description "Example image gallery")
+            (categories ("Graphics"))
+            (linux (maintainer "Gallery Example <gallery@example.invalid>")
+              (depends ("libwebkit2gtk-4.1-0" "libgtk-3-0"))))
+          EOF
+          opam exec -- dune exec ocaml-bundle -- deb --manifest "$RUNNER_TEMP/gallery-release.sexp" --output "$RUNNER_TEMP/gallery-linux.deb"
+          dpkg-deb --info "$RUNNER_TEMP/gallery-linux.deb"
+      - name: Upload gallery (Linux)
+        if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gallery-linux
+          path: ${{ runner.temp }}/gallery-linux.deb
+          if-no-files-found: error
+      - name: Package gallery (macOS)
+        if: runner.os == 'macOS' && github.event_name == 'workflow_dispatch'
+        env:
+          GALLERY_VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$GALLERY_VERSION" =~ ^[0-9]{1,9}(\.[0-9]{1,9}){0,2}$ ]] || { echo "Invalid version" >&2; exit 1; }
+          cat > "$RUNNER_TEMP/gallery-release.sexp" <<EOF
+          (app (name "Gallery Example") (bundle_id "org.example.gallery")
+            (version "$GALLERY_VERSION")
+            (executable "$GITHUB_WORKSPACE/_build/default/examples/phase3-gallery/main.exe")
+            (description "Example image gallery")
+            (macos (min_version "13.0")))
+          EOF
+          opam exec -- dune exec ocaml-bundle -- dmg --manifest "$RUNNER_TEMP/gallery-release.sexp" --output "$RUNNER_TEMP/gallery-macos.dmg"
+          hdiutil verify "$RUNNER_TEMP/gallery-macos.dmg"
+      - name: Upload gallery (macOS)
+        if: runner.os == 'macOS' && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gallery-macos
+          path: ${{ runner.temp }}/gallery-macos.dmg
+          if-no-files-found: error
 
   windows:
     runs-on: windows-latest
@@ -276,3 +331,28 @@ jobs:
               Remove-Item -LiteralPath $certificate.PSPath -Force
             }
           }
+      - name: Package gallery (Windows)
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        env:
+          GALLERY_VERSION: ${{ inputs.version }}
+        run: |
+          if ($env:GALLERY_VERSION -cnotmatch '\A[0-9]{1,9}(\.[0-9]{1,9}){0,2}\z') { throw "Invalid version" }
+          $exe = (Join-Path $env:GITHUB_WORKSPACE "_build/default/examples/phase3-gallery/main.exe") -replace '\\', '/'
+          $manifest = @"
+          (app (name "Gallery Example") (bundle_id "org.example.gallery")
+            (version "$env:GALLERY_VERSION") (executable "$exe")
+            (description "Example image gallery") (windows))
+          "@
+          $manifestPath = Join-Path $env:RUNNER_TEMP "gallery-release.sexp"
+          [IO.File]::WriteAllText($manifestPath, $manifest)
+          $output = Join-Path $env:RUNNER_TEMP "gallery-windows-setup.exe"
+          opam exec -- dune exec ocaml-bundle -- nsis --manifest $manifestPath --output $output
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload gallery (Windows)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gallery-windows
+          path: ${{ runner.temp }}\gallery-windows-setup.exe
+          if-no-files-found: error
