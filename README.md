@@ -161,7 +161,10 @@ dune exec ocaml-bundle -- dmg --manifest bundle.sexp --output MyApp.dmg \
 Notarization requires a Developer ID signing identity, secure timestamps,
 network access, and an accessible keychain profile. It submits the signed
 image to Apple and publishes the output only after acceptance and stapling.
-Standalone `.app` notarization and icon conversion are not implemented.
+For a standalone app, use `app` instead of `dmg` and omit `--sign-dmg`. The
+app is zipped with `ditto` for submission, then stapled after acceptance. An
+incomplete app may be visible during packaging and is removed on failure.
+Icon conversion is not implemented.
 
 ## Windows NSIS packaging
 

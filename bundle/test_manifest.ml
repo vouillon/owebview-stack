@@ -393,7 +393,8 @@ let test_dmg_notarization () =
   if not Sys.win32 then (
     let temp = Filename.temp_dir "ocaml-bundle-notary-" "" in
     let path = Filename.concat temp in
-    let vars = [ "PATH"; "BUNDLE_TEST_LOG"; "BUNDLE_TEST_STATUS"; "BUNDLE_TEST_FAILURE" ] in
+    let vars = [ "PATH"; "BUNDLE_TEST_LOG"; "BUNDLE_TEST_STATUS"; "BUNDLE_TEST_FAILURE";
+                 "BUNDLE_TEST_REAL_ZIP" ] in
     let previous = List.map (fun v -> v, Option.value ~default:"" (Sys.getenv_opt v)) vars in
     Fun.protect
       ~finally:(fun () ->
@@ -406,11 +407,35 @@ let test_dmg_notarization () =
           Unix.chmod file 0o755
         in
         tool "hdiutil" "#!/bin/sh\nshift 8\nprintf image > \"$2\"\n";
-        tool "codesign" "#!/bin/sh\nprintf signed >> \"$5\"\nprintf 'sign\\n' >> \"$BUNDLE_TEST_LOG\"\n";
+        tool "codesign" {|#!/bin/sh
+if [ "$4" = --options ]; then
+  [ "$5" = runtime ] && [ "$6" = --timestamp ] || exit 1
+  printf signed > "$7/signed"
+else
+  printf signed >> "$5"
+fi
+printf 'sign\n' >> "$BUNDLE_TEST_LOG"
+|};
+        tool "ditto" {|#!/bin/sh
+[ "$1" = -c ] && [ "$2" = -k ] && [ "$3" = --sequesterRsrc ] &&
+  [ "$4" = --keepParent ] && [ "$(cat "$5/signed")" = signed ] || exit 1
+printf 'zip\n' >> "$BUNDLE_TEST_LOG"
+[ "$BUNDLE_TEST_FAILURE" != zip ] || exit 1
+printf zipped > "$6"
+|};
         tool "xcrun" {|#!/bin/sh
 if [ "$1" = notarytool ] && [ "$2" = submit ]; then
-  [ "$(cat "$3")" = imagesigned ] && [ "$4" = --keychain-profile ] &&
-    [ "$5" = "profile with spaces" ] && [ "$6" = --wait ] &&
+  case "$3" in
+    *.dmg) [ "$(cat "$3")" = imagesigned ] || exit 1 ;;
+    *.zip)
+      if [ "$BUNDLE_TEST_REAL_ZIP" = yes ]; then
+        [ "$(unzip -p "$3" '*/signed')" = signed ] || exit 1
+      else
+        [ "$(cat "$3")" = zipped ] || exit 1
+      fi ;;
+    *) exit 1 ;;
+  esac
+  [ "$4" = --keychain-profile ] && [ "$5" = "profile with spaces" ] && [ "$6" = --wait ] &&
     [ "$7" = --output-format ] && [ "$8" = plist ] || exit 1
   printf 'submit\n' >> "$BUNDLE_TEST_LOG"
   [ "$BUNDLE_TEST_FAILURE" != submit ] || exit 1
@@ -425,7 +450,7 @@ if [ "$1" = notarytool ] && [ "$2" = submit ]; then
 elif [ "$1" = stapler ] && [ "$2" = staple ]; then
   printf 'staple\n' >> "$BUNDLE_TEST_LOG"
   [ "$BUNDLE_TEST_FAILURE" != staple ] || exit 1
-  printf stapled >> "$3"
+  if [ -d "$3" ]; then printf stapled > "$3/stapled"; else printf stapled >> "$3"; fi
 else
   exit 1
 fi
@@ -440,6 +465,7 @@ if grep -q '<string>Accepted</string>' "$6"; then echo Accepted; else echo Inval
         Unix.putenv "BUNDLE_TEST_LOG" (path "log");
         Unix.putenv "BUNDLE_TEST_STATUS" "Accepted";
         Unix.putenv "BUNDLE_TEST_FAILURE" "";
+        Unix.putenv "BUNDLE_TEST_REAL_ZIP" "";
         let signing = Bundle.Macos.signing ~identity:"Developer ID Application: Example" ~timestamp:true in
         let make_app app = Unix.mkdir app 0o755 in
         let create output = Bundle.Macos.package_dmg ~image_signing:signing
@@ -476,6 +502,52 @@ if grep -q '<string>Accepted</string>' "$6"; then echo Accepted; else echo Inval
           "profile", Some (Bundle.Macos.signing ~identity:"Developer ID Application: Example" ~timestamp:false);
           "-bad", Some signing;
         ];
+        let m = Bundle.Manifest.of_sexp (Sexplib.Sexp.of_string
+          {|(app (name "Test") (bundle_id "org.example.test")
+             (version "1.0") (executable "/bin/true") (description "test")
+             (macos (min_version "13.0")))|}) in
+        let mac = Option.get m.macos in
+        let create_app output = Bundle.Macos.assemble ~signing ~notary_profile:"profile with spaces"
+            ~manifest_path:(path "bundle.sexp") ~output m mac in
+        Unix.putenv "BUNDLE_TEST_STATUS" "Accepted";
+        Unix.putenv "BUNDLE_TEST_FAILURE" "";
+        Bundle.Deb.write (path "log") "";
+        let app = path "App With Spaces.app" in
+        create_app app;
+        Alcotest.(check string) "app stapled" "stapled" (read (Filename.concat app "stapled"));
+        Alcotest.(check string) "app sign, zip, submit, staple order"
+          "sign\nzip\nsubmit\nstaple\n" (read (path "log"));
+        (match create_app app with
+         | () -> Alcotest.fail "overwrote a notarized app"
+         | exception Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+        Alcotest.(check string) "existing app preserved" "stapled" (read (Filename.concat app "stapled"));
+        List.iter (fun (stage, status) ->
+          Bundle.Deb.write (path "log") "";
+          Unix.putenv "BUNDLE_TEST_STATUS" status;
+          Unix.putenv "BUNDLE_TEST_FAILURE" stage;
+          let output = path (stage ^ ".app") in
+          (match create_app output with
+           | () -> Alcotest.fail ("ignored app notarization failure: " ^ stage)
+           | exception Failure _ -> ());
+          Alcotest.(check bool) "failed app removed" false (Sys.file_exists output);
+          if stage <> "staple" then
+            Alcotest.(check bool) "no app stapling on failure" false (contains (read (path "log")) "staple")
+        ) [ "zip", "Accepted"; "rejected", "Invalid"; "submit", "Accepted"; "parse", "Accepted"; "staple", "Accepted" ];
+        (match Bundle.Macos.assemble ~notary_profile:"profile with spaces"
+                 ~manifest_path:(path "bundle.sexp") ~output:(path "unsigned.app") m mac with
+         | () -> Alcotest.fail "notarized an unsigned app"
+         | exception Failure _ -> ());
+        Alcotest.(check bool) "unsigned app not created" false (Sys.file_exists (path "unsigned.app"));
+        if Sys.file_exists "/usr/bin/ditto" && Sys.file_exists "/usr/bin/sw_vers" then (
+          Sys.remove (path "ditto");
+          Unix.putenv "BUNDLE_TEST_STATUS" "Accepted";
+          Unix.putenv "BUNDLE_TEST_FAILURE" "";
+          Unix.putenv "BUNDLE_TEST_REAL_ZIP" "yes";
+          let real_app = path "Real Archive.app" in
+          create_app real_app;
+          Alcotest.(check string) "real ditto archive accepted" "stapled"
+            (read (Filename.concat real_app "stapled"))
+        );
         Alcotest.(check bool) "temporary files removed" false
           (Array.exists (String.starts_with ~prefix:".ocaml-bundle-") (Sys.readdir temp))))
 
@@ -582,7 +654,7 @@ let () =
       Alcotest.test_case "Mach-O and plist validation" `Quick test_macos_validation;
       Alcotest.test_case "disk image publication" `Quick test_dmg_packaging;
       Alcotest.test_case "optional code signing" `Quick test_macos_signing;
-      Alcotest.test_case "disk image notarization" `Quick test_dmg_notarization;
+      Alcotest.test_case "app and disk image notarization" `Quick test_dmg_notarization;
     ];
     "windows", [
       Alcotest.test_case "PE and NSIS validation" `Quick test_windows_validation;
