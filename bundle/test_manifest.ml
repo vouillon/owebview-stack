@@ -643,7 +643,7 @@ let test_windows_packaging () =
       Unix.chmod compiler 0o755;
       let signer = path "signtool" in
       Bundle.Deb.write signer {|#!/bin/sh
-printf '%s\n' "$@" > "$OCAML_BUNDLE_TEST_SIGN_LOG"
+printf '%s\n' "$@" >> "$OCAML_BUNDLE_TEST_SIGN_LOG"
 for arg do target="$arg"; done
 printf signed >> "$target"
 |};
@@ -665,8 +665,25 @@ printf signed >> "$target"
         (contains (read log) ("sign\n/sha1\n" ^ thumbprint ^
           "\n/fd\nSHA256\n/tr\nhttps://timestamp.example.test\n/td\nSHA256\n"));
       let untimed = Bundle.Windows.signing ~thumbprint ~timestamp_url:None in
+      Bundle.Deb.write log "";
       Bundle.Windows.package ~signing:untimed ~manifest_path ~output:(path "untimed.exe") m;
       Alcotest.(check bool) "timestamp omitted" false (contains (read log) "/tr\n");
+      Bundle.Deb.write log "";
+      let signed_app = path "signed-app.exe" in
+      Bundle.Windows.package ~signing ~sign_app:true ~manifest_path ~output:signed_app m;
+      Alcotest.(check string) "app signed before installer"
+        (payload ^ "signedsigned") (read signed_app);
+      Alcotest.(check string) "original app unchanged" payload (read (path "source.exe"));
+      let calls = String.split_on_char '\n' (read log) in
+      let targets = List.filter (fun line ->
+        Filename.basename line = "program.exe" || Filename.basename line = "installer.exe") calls in
+      Alcotest.(check (list string)) "app and installer signing order"
+        [ "program.exe"; "installer.exe" ] (List.map Filename.basename targets);
+      Alcotest.(check int) "timestamp applied to both" 2
+        (List.length (List.filter ((=) "/tr") calls));
+      (match Bundle.Windows.package ~sign_app:true ~manifest_path ~output:(path "missing-cert.exe") m with
+       | () -> Alcotest.fail "signed an app without a certificate"
+       | exception Failure _ -> ());
       Bundle.Deb.write signer "#!/bin/sh\nexit 2\n";
       Unix.chmod signer 0o755;
       let sign_failed = path "sign-failed.exe" in
@@ -675,6 +692,12 @@ printf signed >> "$target"
        | exception Failure message when message = "signtool failed" -> ()
        | exception exn -> raise exn);
       Alcotest.(check bool) "failed signature not published" false (Sys.file_exists sign_failed);
+      let app_sign_failed = path "app-sign-failed.exe" in
+      (match Bundle.Windows.package ~signing ~sign_app:true ~manifest_path ~output:app_sign_failed m with
+       | () -> Alcotest.fail "ignored app signing failure"
+       | exception Failure message when message = "signtool failed" -> ()
+       | exception exn -> raise exn);
+      Alcotest.(check bool) "app signing failure not published" false (Sys.file_exists app_sign_failed);
       Bundle.Deb.write compiler "#!/bin/sh\nexit 1\n";
       Unix.chmod compiler 0o755;
       let failed = path "failed.exe" in

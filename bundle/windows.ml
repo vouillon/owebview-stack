@@ -83,7 +83,16 @@ let publish source output =
       close_out oc;
       complete := true))
 
-let package ?signing ~manifest_path ~output (m : Manifest.t) =
+let sign (signing : signing) path =
+  let args = [ "sign"; "/sha1"; signing.thumbprint; "/fd"; "SHA256" ] in
+  let args = args @
+    (match signing.timestamp_url with
+     | None -> []
+     | Some url -> [ "/tr"; url; "/td"; "SHA256" ]) in
+  Deb.run "signtool" (args @ [ path ])
+
+let package ?signing ?(sign_app = false) ~manifest_path ~output (m : Manifest.t) =
+  if sign_app && Option.is_none signing then fail "app signing requires a Windows signing certificate";
   if not m.windows then fail "manifest requires a windows section";
   if not (Filename.check_suffix output ".exe") then fail "output must end in .exe";
   (match Unix.lstat output with
@@ -100,23 +109,18 @@ let package ?signing ~manifest_path ~output (m : Manifest.t) =
   let parent = if Filename.is_relative parent then Filename.concat (Sys.getcwd ()) parent else parent in
   let temp = Filename.temp_dir ~temp_dir:parent ~perms:0o700 ".ocaml-bundle-" "" in
   Fun.protect ~finally:(fun () -> Deb.remove_tree temp) (fun () ->
-    Deb.copy source (Filename.concat temp "program.exe") 0o755;
+    let program = Filename.concat temp "program.exe" in
+    Deb.copy source program 0o755;
+    if sign_app then Option.iter (fun signing -> sign signing program) signing;
     Deb.write (Filename.concat temp "installer.nsi") nsi;
     let cwd = Sys.getcwd () in
     Fun.protect ~finally:(fun () -> Unix.chdir cwd) (fun () ->
       Unix.chdir temp;
       Deb.run "makensis" [ "installer.nsi" ]);
     let installer = Filename.concat temp "installer.exe" in
-    Option.iter (fun (signing : signing) ->
-      let args = [ "sign"; "/sha1"; signing.thumbprint; "/fd"; "SHA256" ] in
-      let args = args @
-        (match signing.timestamp_url with
-         | None -> []
-         | Some url -> [ "/tr"; url; "/td"; "SHA256" ]) in
-      Deb.run "signtool" (args @ [ installer ])
-    ) signing;
+    Option.iter (fun signing -> sign signing installer) signing;
     publish installer output)
 
-let build ?signing ~manifest_path ~output m =
+let build ?signing ?sign_app ~manifest_path ~output m =
   if not Sys.win32 then fail "NSIS packaging requires Windows";
-  package ?signing ~manifest_path ~output m
+  package ?signing ?sign_app ~manifest_path ~output m

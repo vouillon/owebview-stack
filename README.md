@@ -197,11 +197,13 @@ opam exec -- dune exec ocaml-bundle -- nsis --manifest bundle.sexp --output MyAp
 ```
 
 The RFC 3161 timestamp URL is optional; SHA-256 is used for both file and
-timestamp digests. Signing or timestamping warnings fail the build. Only the
-installer is signed; this does not sign the application executable or the
-NSIS-generated uninstaller. No private keys or passwords are stored in the
-manifest. Self-signed certificates are suitable for testing, not public trust.
+timestamp digests. Signing or timestamping warnings fail the build. Add
+`--windows-sign-app` to sign a staged copy of the app before packaging, using
+the same certificate and timestamp settings; the original binary is not
+modified. The NSIS-generated uninstaller is not signed. No private keys or
+passwords are stored in the manifest. Self-signed certificates are suitable
+for testing, not public trust.
 
-Not yet done: Windows app and uninstaller signing, Linux formats other than
+Not yet done: Windows uninstaller signing, Linux formats other than
 `.deb`, release CI, Lwt runner, streaming channels, and Phase 5 OS capability
 packages.

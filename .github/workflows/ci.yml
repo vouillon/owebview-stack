@@ -203,9 +203,12 @@ jobs:
           try {
             $setup = Join-Path $env:RUNNER_TEMP "gallery-signed-setup.exe"
             $manifestPath = Join-Path $env:RUNNER_TEMP "windows-bundle.sexp"
+            $source = Join-Path $env:GITHUB_WORKSPACE "_build/default/examples/phase3-gallery/gallery_selftest.exe"
+            $originalHash = (Get-FileHash -Algorithm SHA256 $source).Hash
             opam exec -- dune exec ocaml-bundle -- nsis --manifest $manifestPath --output $setup `
-              --windows-sign $certificate.Thumbprint
+              --windows-sign $certificate.Thumbprint --windows-sign-app
             if ($LASTEXITCODE -ne 0) { throw "Signed installer build failed: $LASTEXITCODE" }
+            if ((Get-FileHash -Algorithm SHA256 $source).Hash -ne $originalHash) { throw "Source executable changed" }
             $signature = Get-AuthenticodeSignature -FilePath $setup
             if ($signature.SignerCertificate.Thumbprint -ne $certificate.Thumbprint -or
                 $signature.Status -notin @("Valid", "NotTrusted")) {
@@ -214,7 +217,13 @@ jobs:
             $install = Join-Path $env:RUNNER_TEMP "gallery-signed-install"
             $process = Start-Process -FilePath $setup -ArgumentList "/S /D=$install" -Wait -PassThru
             if ($process.ExitCode -ne 0) { throw "Signed installer failed: $($process.ExitCode)" }
-            opam exec -- (Join-Path $install "org.example.gallerytest.exe")
+            $app = Join-Path $install "org.example.gallerytest.exe"
+            $appSignature = Get-AuthenticodeSignature -FilePath $app
+            if ($appSignature.SignerCertificate.Thumbprint -ne $certificate.Thumbprint -or
+                $appSignature.Status -notin @("Valid", "NotTrusted")) {
+              throw "Unexpected application signature: $($appSignature.Status)"
+            }
+            opam exec -- $app
             if ($LASTEXITCODE -ne 0) { throw "Installed self-test failed: $LASTEXITCODE" }
             $uninstaller = Join-Path $install "uninstall-org.example.gallerytest.exe"
             $process = Start-Process -FilePath $uninstaller -ArgumentList "/S" -Wait -PassThru
