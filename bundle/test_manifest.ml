@@ -25,7 +25,12 @@ let test_valid () =
        (executable "/bin/true") (description "ok")
        (linux (maintainer "Name <a@b>") (strip true) (manpage "app.1")))|}) in
   Alcotest.(check bool) "strip enabled" true (linux release).strip;
-  Alcotest.(check (option string)) "manpage" (Some "app.1") (linux release).manpage
+  Alcotest.(check (option string)) "manpage" (Some "app.1") (linux release).manpage;
+  let windows_only = Bundle.Manifest.of_sexp (Sexplib.Sexp.of_string
+    {|(app (name "Windows Test") (bundle_id "org.example.test") (version "1.0")
+       (executable "program.exe") (description "test") (windows))|}) in
+  Alcotest.(check bool) "windows section" true windows_only.windows;
+  Alcotest.(check bool) "no linux section" true (Option.is_none windows_only.linux)
 
 let test_invalid () =
   List.iter (fun (label, field) -> rejects label (manifest field)) [
@@ -67,6 +72,9 @@ let test_invalid () =
     {|(app (name "x") (bundle_id "org.example.x") (version "1")
        (executable "/bin/true") (description "ok")
        (macos (min_version "13.0") (unsupported "value")))|};
+    {|(app (name "x") (bundle_id "org.example.x") (version "1")
+       (executable "/bin/true") (description "ok")
+       (windows (webview2_mode evergreen_bootstrapper)))|};
   ]
 
 let command_output program args =
@@ -381,6 +389,93 @@ let test_macos_signing () =
          | _ -> Alcotest.fail "accepted a timestamp for ad-hoc signing"
          | exception Failure _ -> ())))
 
+let pe_fixture machine magic flags =
+  let bytes = Bytes.make 256 '\000' in
+  let byte offset value = Bytes.set bytes offset (Char.chr value) in
+  let u16 offset value = byte offset (value land 255); byte (offset + 1) (value lsr 8) in
+  Bytes.blit_string "MZ" 0 bytes 0 2;
+  byte 0x3c 0x80;
+  Bytes.blit_string "PE\000\000" 0 bytes 0x80 4;
+  u16 0x84 machine;
+  u16 0x94 2;
+  u16 0x96 flags;
+  u16 0x98 magic;
+  Bytes.to_string bytes
+
+let test_windows_validation () =
+  let temp = Filename.temp_file "ocaml-bundle-pe-" ".exe" in
+  Fun.protect ~finally:(fun () -> Sys.remove temp) (fun () ->
+    List.iter (fun (machine, magic) ->
+      Bundle.Deb.write temp (pe_fixture machine magic 2);
+      Bundle.Windows.check_executable temp
+    ) [ (0x14c, 0x10b); (0x8664, 0x20b); (0xaa64, 0x20b) ];
+    List.iter (fun payload ->
+      Bundle.Deb.write temp payload;
+      match Bundle.Windows.check_executable temp with
+      | () -> Alcotest.fail "accepted invalid PE input"
+      | exception Failure _ -> ()
+    ) [ "bad"; pe_fixture 0x8664 0x20b 0x2002; pe_fixture 0x8664 0x10b 2 ]);
+  let m = parse "(windows)" in
+  let nsi = Bundle.Windows.script m in
+  Alcotest.(check bool) "per-user install" true (contains nsi "RequestExecutionLevel user");
+  Alcotest.(check bool) "nonrecursive uninstall" false (contains nsi "RMDir /r");
+  (match Bundle.Windows.script { m with name = "bad ${INJECTION}" } with
+   | _ -> Alcotest.fail "accepted an NSIS preprocessor injection"
+   | exception Failure _ -> ())
+
+let test_windows_packaging () =
+  if not Sys.win32 then (
+    let temp = Filename.temp_dir "ocaml-bundle-nsis-" "" in
+    let path = Filename.concat temp in
+    let previous_path = Sys.getenv_opt "PATH" |> Option.value ~default:"" in
+    let previous_race = Sys.getenv_opt "OCAML_BUNDLE_TEST_RACE" |> Option.value ~default:"" in
+    Fun.protect ~finally:(fun () ->
+      Unix.putenv "PATH" previous_path;
+      Unix.putenv "OCAML_BUNDLE_TEST_RACE" previous_race;
+      Bundle.Deb.remove_tree temp) (fun () ->
+      let compiler = path "makensis" in
+      Bundle.Deb.write compiler "#!/bin/sh\ncp program.exe installer.exe\n";
+      Unix.chmod compiler 0o755;
+      Unix.putenv "PATH" (temp ^ ":" ^ previous_path);
+      let payload = pe_fixture 0x8664 0x20b 2 in
+      Bundle.Deb.write (path "source.exe") payload;
+      let m = { (parse "(windows)") with executable = "source.exe" } in
+      let manifest_path = path "bundle.sexp" in
+      let output = path "setup.exe" in
+      let cwd = Sys.getcwd () in
+      Bundle.Windows.package ~manifest_path ~output m;
+      Alcotest.(check string) "cwd restored" cwd (Sys.getcwd ());
+      let ic = open_in_bin output in
+      let actual = Fun.protect ~finally:(fun () -> close_in_noerr ic)
+          (fun () -> really_input_string ic (in_channel_length ic)) in
+      Alcotest.(check string) "binary output preserved" payload actual;
+      (match Bundle.Windows.package ~manifest_path ~output m with
+       | () -> Alcotest.fail "overwrote an existing installer"
+       | exception Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+      let race = path "race.exe" in
+      Unix.putenv "OCAML_BUNDLE_TEST_RACE" race;
+      Bundle.Deb.write compiler "#!/bin/sh\nprintf existing > \"$OCAML_BUNDLE_TEST_RACE\"\ncp program.exe installer.exe\n";
+      Unix.chmod compiler 0o755;
+      (match Bundle.Windows.package ~manifest_path ~output:race m with
+       | () -> Alcotest.fail "overwrote a racing output"
+       | exception Unix.Unix_error (Unix.EEXIST, _, _) -> ());
+      let ic = open_in_bin race in
+      let actual = Fun.protect ~finally:(fun () -> close_in_noerr ic)
+          (fun () -> really_input_string ic (in_channel_length ic)) in
+      Alcotest.(check string) "racing output preserved" "existing" actual;
+      Alcotest.(check string) "cwd restored after error" cwd (Sys.getcwd ());
+      Bundle.Deb.write compiler "#!/bin/sh\nexit 1\n";
+      Unix.chmod compiler 0o755;
+      let failed = path "failed.exe" in
+      (match Bundle.Windows.package ~manifest_path ~output:failed m with
+       | () -> Alcotest.fail "ignored NSIS compiler failure"
+       | exception Failure message when message = "makensis failed" -> ()
+       | exception exn -> raise exn);
+      Alcotest.(check bool) "no incomplete installer" false (Sys.file_exists failed);
+      Alcotest.(check string) "cwd restored after compiler failure" cwd (Sys.getcwd ());
+      Alcotest.(check bool) "temporary files removed" false
+        (Array.exists (String.starts_with ~prefix:".ocaml-bundle-") (Sys.readdir temp))))
+
 let () =
   Alcotest.run "bundle" [
     "manifest", [
@@ -397,5 +492,9 @@ let () =
       Alcotest.test_case "Mach-O and plist validation" `Quick test_macos_validation;
       Alcotest.test_case "disk image publication" `Quick test_dmg_packaging;
       Alcotest.test_case "optional code signing" `Quick test_macos_signing;
+    ];
+    "windows", [
+      Alcotest.test_case "PE and NSIS validation" `Quick test_windows_validation;
+      Alcotest.test_case "installer publication" `Quick test_windows_packaging;
     ];
   ]

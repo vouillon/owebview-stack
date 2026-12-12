@@ -8,7 +8,7 @@
 | `runner-threads/` | `owebview-runner-threads` | bounded thread pool |
 | `runner-eio/` | `owebview-runner-eio` | Eio on a background domain, fiber per RPC, cancel on close |
 | `scheme/` | `owebview-scheme` | platform URI hooks, embedded/dev assets, dynamic binary responses, origin and navigation guards |
-| `bundle/` | `ocaml-bundle` | initial Linux `.deb` and macOS `.app`/`.dmg` packager |
+| `bundle/` | `ocaml-bundle` | initial Linux `.deb`, macOS `.app`/`.dmg`, and Windows NSIS packager |
 
 `Host.Make` takes any module with `init/bind/return/eval/dispatch`; wire it to
 `owebview` once installed. Router tests run with `dune test`; IPC/runner tests
@@ -150,5 +150,26 @@ Paths are relative to the manifest. For `.dmg`, add `--sign-dmg` to sign the
 image as well as the contained app; this requires `--sign`. Notarization and
 icon conversion are not implemented.
 
-Not yet done: Windows bundling and signing, Linux formats other than `.deb`,
-release CI, Lwt runner, streaming channels, and Phase 5 OS capability packages.
+## Windows NSIS packaging
+
+On Windows, install NSIS 3 and make `makensis` available on `PATH`. Add an
+empty `(windows)` section to the manifest and run:
+
+```powershell
+opam exec -- dune exec ocaml-bundle -- nsis --manifest bundle.sexp --output MyApp-setup.exe
+```
+
+The prebuilt executable must be a PE executable for x86, x86-64 or ARM64.
+The installer is per-user, defaults to `%LOCALAPPDATA%\Programs\<bundle_id>`,
+adds a Start Menu shortcut and uninstall entry, and does not overwrite an
+existing output installer. Uninstall removes only the files and shortcut it
+installed. App names containing `$` or double quotes are currently rejected
+to prevent NSIS script injection.
+
+The installer does not bundle WebView2 or any other runtime dependencies:
+applications using WebView2 require its runtime to be installed separately.
+It is unsigned, does not verify target architecture, and does not yet support
+WebView2 bootstrapper configuration or file/URL associations.
+
+Not yet done: Windows signing, Linux formats other than `.deb`, release CI,
+Lwt runner, streaming channels, and Phase 5 OS capability packages.

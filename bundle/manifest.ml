@@ -26,6 +26,7 @@ type t = {
   categories : string list;
   linux : linux option;
   macos : macos option;
+  windows : bool;
 }
 
 let error fmt = Printf.ksprintf (fun s -> invalid_arg s) fmt
@@ -34,7 +35,7 @@ let fields context = function
   | List xs ->
       List.map
         (function
-          | List (Atom ("linux" | "macos" as key) :: values) -> (key, List values)
+          | List (Atom ("linux" | "macos" | "windows" as key) :: values) -> (key, List values)
           | List [ Atom key; value ] -> (key, value)
           | _ -> error "%s: expected (field value)" context)
         xs
@@ -140,7 +141,7 @@ let of_sexp = function
       let xs = fields "app" (List raw_fields) in
       check_fields "app"
         [ "name"; "bundle_id"; "version"; "executable"; "icon";
-          "description"; "long_description"; "categories"; "linux"; "macos" ] xs;
+          "description"; "long_description"; "categories"; "linux"; "macos"; "windows" ] xs;
       let linux =
         match List.assoc_opt "linux" xs with
         | None -> None
@@ -179,13 +180,20 @@ let of_sexp = function
             ) macos.icon;
             Some macos
       in
+      let windows =
+        match List.assoc_opt "windows" xs with
+        | None -> false
+        | Some x ->
+            check_fields "windows" [] (fields "windows" x);
+            true
+      in
       let m = {
         name = required xs "name"; bundle_id = required xs "bundle_id";
         version = required xs "version"; executable = required xs "executable";
         icon = optional xs "icon"; description = required xs "description";
         long_description = optional xs "long_description";
         categories = strings xs "categories";
-        linux; macos;
+        linux; macos; windows;
       } in
       text "name" m.name;
       text "description" m.description;

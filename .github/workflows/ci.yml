@@ -138,6 +138,13 @@ jobs:
       - run: opam pin add owebview $env:OWEBVIEW_GIT --no-action -y
         shell: pwsh
       - run: opam install -y owebview jsont bytesrw brr eio_main alcotest mirage-crypto-rng sexplib
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          choco install nsis --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $nsis = Join-Path ${env:ProgramFiles(x86)} "NSIS"
+          echo $nsis >> $env:GITHUB_PATH
       - run: opam exec -- dune build ./bundle/main.exe ./bundle/test_manifest.exe ./examples/scheme-selftest/main.exe ./examples/phase3-gallery/main.exe ./examples/phase3-gallery/gallery_selftest.exe ./examples/phase3-gallery/test_gallery.exe ./test/test_ipc_origin.exe
       - run: opam exec -- dune exec ./bundle/test_manifest.exe
       - run: opam exec -- dune exec examples/phase3-gallery/test_gallery.exe
@@ -156,3 +163,28 @@ jobs:
         env:
           WEBVIEW2_USER_DATA_FOLDER: ${{ runner.temp }}\ipc-wv2data
         run: opam exec -- dune exec test/test_ipc_origin.exe
+      - name: Package and run gallery self-test
+        shell: pwsh
+        env:
+          WEBVIEW2_USER_DATA_FOLDER: ${{ runner.temp }}\nsis-wv2data
+        run: |
+          $exe = (Join-Path $env:GITHUB_WORKSPACE "_build/default/examples/phase3-gallery/gallery_selftest.exe") -replace '\\', '/'
+          $manifest = @"
+          (app (name "Gallery Test") (bundle_id "org.example.gallerytest")
+            (version "0.1.0") (executable "$exe") (description "Gallery integration test")
+            (windows))
+          "@
+          $manifestPath = Join-Path $env:RUNNER_TEMP "windows-bundle.sexp"
+          [IO.File]::WriteAllText($manifestPath, $manifest)
+          $setup = Join-Path $env:RUNNER_TEMP "gallery-setup.exe"
+          opam exec -- dune exec ocaml-bundle -- nsis --manifest $manifestPath --output $setup
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $install = Join-Path $env:RUNNER_TEMP "gallery-nsis-install"
+          $process = Start-Process -FilePath $setup -ArgumentList "/S /D=$install" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Installer failed: $($process.ExitCode)" }
+          opam exec -- (Join-Path $install "org.example.gallerytest.exe")
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $uninstaller = Join-Path $install "uninstall-org.example.gallerytest.exe"
+          $process = Start-Process -FilePath $uninstaller -ArgumentList "/S" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Uninstaller failed: $($process.ExitCode)" }
+          if (Test-Path (Join-Path $install "org.example.gallerytest.exe")) { throw "Application was not removed" }

@@ -1,0 +1,99 @@
+let fail fmt = Printf.ksprintf failwith fmt
+
+let check_executable path =
+  let ic = open_in_bin path in
+  Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
+    try
+      let u16 () = let a = input_byte ic in a lor (input_byte ic lsl 8) in
+      let u32 () = let a = u16 () in a lor (u16 () lsl 16) in
+      if really_input_string ic 2 <> "MZ" then fail "executable is not a PE file";
+      seek_in ic 0x3c;
+      let offset = u32 () in
+      if offset < 0x40 || offset > in_channel_length ic - 26 then fail "invalid PE header offset";
+      seek_in ic offset;
+      if really_input_string ic 4 <> "PE\000\000" then fail "invalid PE signature";
+      let machine = u16 () in
+      seek_in ic (offset + 20);
+      let optional_size = u16 () in
+      let characteristics = u16 () in
+      let magic = u16 () in
+      if optional_size < 2 || characteristics land 0x0002 = 0 ||
+         characteristics land 0x2000 <> 0 ||
+         not (List.mem (machine, magic) [ (0x14c, 0x10b); (0x8664, 0x20b); (0xaa64, 0x20b) ])
+      then fail "unsupported PE executable"
+    with End_of_file -> fail "truncated PE executable")
+
+let script (m : Manifest.t) =
+  if not (String.is_valid_utf_8 m.name) || String.contains m.name '$' ||
+     String.contains m.name '"' then
+    fail "Windows app name must be UTF-8 and cannot contain $ or double quotes";
+  let id = m.bundle_id in
+  let key = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" ^ id in
+  "\xef\xbb\xbfUnicode true\n" ^
+  Printf.sprintf "Name \"%s\"\n" m.name ^
+  "OutFile \"installer.exe\"\n" ^
+  Printf.sprintf "InstallDir \"$LOCALAPPDATA\\Programs\\%s\"\n" id ^
+  "RequestExecutionLevel user\nPage directory\nPage instfiles\nUninstPage uninstConfirm\nUninstPage instfiles\n" ^
+  "Section\n  SetShellVarContext current\n  SetOutPath \"$INSTDIR\"\n" ^
+  Printf.sprintf "  File /oname=%s.exe \"program.exe\"\n" id ^
+  Printf.sprintf "  WriteUninstaller \"$INSTDIR\\uninstall-%s.exe\"\n" id ^
+  Printf.sprintf "  CreateDirectory \"$SMPROGRAMS\\%s\"\n" id ^
+  Printf.sprintf "  CreateShortcut \"$SMPROGRAMS\\%s\\%s.lnk\" \"$INSTDIR\\%s.exe\"\n" id id id ^
+  Printf.sprintf "  WriteRegStr HKCU \"%s\" \"DisplayName\" \"%s\"\n" key m.name ^
+  Printf.sprintf "  WriteRegStr HKCU \"%s\" \"DisplayVersion\" \"%s\"\n" key m.version ^
+  Printf.sprintf "  WriteRegStr HKCU \"%s\" \"UninstallString\" '\"$INSTDIR\\uninstall-%s.exe\"'\n" key id ^
+  "SectionEnd\nSection \"Uninstall\"\n  SetShellVarContext current\n" ^
+  Printf.sprintf "  Delete \"$SMPROGRAMS\\%s\\%s.lnk\"\n  RMDir \"$SMPROGRAMS\\%s\"\n" id id id ^
+  Printf.sprintf "  Delete \"$INSTDIR\\%s.exe\"\n" id ^
+  Printf.sprintf "  Delete \"$INSTDIR\\uninstall-%s.exe\"\n  RMDir \"$INSTDIR\"\n" id ^
+  Printf.sprintf "  DeleteRegKey HKCU \"%s\"\n" key ^
+  "SectionEnd\n"
+
+let publish source output =
+  let ic = open_in_bin source in
+  Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
+    let fd = Unix.openfile output [ Unix.O_WRONLY; Unix.O_CREAT; Unix.O_EXCL ] 0o644 in
+    let oc = Unix.out_channel_of_descr fd in
+    set_binary_mode_out oc true;
+    let complete = ref false in
+    Fun.protect ~finally:(fun () ->
+      close_out_noerr oc;
+      if not !complete then Unix.unlink output
+    ) (fun () ->
+      let buf = Bytes.create 65536 in
+      let rec loop () =
+        let n = input ic buf 0 (Bytes.length buf) in
+        if n > 0 then (Stdlib.output oc buf 0 n; loop ())
+      in
+      loop ();
+      close_out oc;
+      complete := true))
+
+let package ~manifest_path ~output (m : Manifest.t) =
+  if not m.windows then fail "manifest requires a windows section";
+  if not (Filename.check_suffix output ".exe") then fail "output must end in .exe";
+  (match Unix.lstat output with
+   | _ -> raise (Unix.Unix_error (Unix.EEXIST, "open", output))
+   | exception Unix.Unix_error (Unix.ENOENT, _, _) -> ());
+  let source =
+    if Filename.is_relative m.executable then Filename.concat (Filename.dirname manifest_path) m.executable
+    else m.executable
+  in
+  if (Unix.stat source).Unix.st_kind <> Unix.S_REG then fail "executable is not a regular file";
+  check_executable source;
+  let nsi = script m in
+  let parent = Filename.dirname output in
+  let parent = if Filename.is_relative parent then Filename.concat (Sys.getcwd ()) parent else parent in
+  let temp = Filename.temp_dir ~temp_dir:parent ~perms:0o700 ".ocaml-bundle-" "" in
+  Fun.protect ~finally:(fun () -> Deb.remove_tree temp) (fun () ->
+    Deb.copy source (Filename.concat temp "program.exe") 0o755;
+    Deb.write (Filename.concat temp "installer.nsi") nsi;
+    let cwd = Sys.getcwd () in
+    Fun.protect ~finally:(fun () -> Unix.chdir cwd) (fun () ->
+      Unix.chdir temp;
+      Deb.run "makensis" [ "installer.nsi" ]);
+    publish (Filename.concat temp "installer.exe") output)
+
+let build ~manifest_path ~output m =
+  if not Sys.win32 then fail "NSIS packaging requires Windows";
+  package ~manifest_path ~output m
