@@ -188,3 +188,38 @@ jobs:
           $process = Start-Process -FilePath $uninstaller -ArgumentList "/S" -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Uninstaller failed: $($process.ExitCode)" }
           if (Test-Path (Join-Path $install "org.example.gallerytest.exe")) { throw "Application was not removed" }
+      - name: Sign and run NSIS installer
+        shell: pwsh
+        env:
+          WEBVIEW2_USER_DATA_FOLDER: ${{ runner.temp }}\signed-nsis-wv2data
+        run: |
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "Windows SDK SignTool was not found" }
+          $env:PATH = "$($signtool.DirectoryName);$env:PATH"
+          $certificate = New-SelfSignedCertificate -Type CodeSigningCert `
+            -Subject "CN=ocaml-bundle CI" -CertStoreLocation "Cert:\CurrentUser\My" `
+            -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256
+          try {
+            $setup = Join-Path $env:RUNNER_TEMP "gallery-signed-setup.exe"
+            $manifestPath = Join-Path $env:RUNNER_TEMP "windows-bundle.sexp"
+            opam exec -- dune exec ocaml-bundle -- nsis --manifest $manifestPath --output $setup `
+              --windows-sign $certificate.Thumbprint
+            if ($LASTEXITCODE -ne 0) { throw "Signed installer build failed: $LASTEXITCODE" }
+            $signature = Get-AuthenticodeSignature -FilePath $setup
+            if ($signature.SignerCertificate.Thumbprint -ne $certificate.Thumbprint -or
+                $signature.Status -notin @("Valid", "NotTrusted")) {
+              throw "Unexpected installer signature: $($signature.Status)"
+            }
+            $install = Join-Path $env:RUNNER_TEMP "gallery-signed-install"
+            $process = Start-Process -FilePath $setup -ArgumentList "/S /D=$install" -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "Signed installer failed: $($process.ExitCode)" }
+            opam exec -- (Join-Path $install "org.example.gallerytest.exe")
+            if ($LASTEXITCODE -ne 0) { throw "Installed self-test failed: $LASTEXITCODE" }
+            $uninstaller = Join-Path $install "uninstall-org.example.gallerytest.exe"
+            $process = Start-Process -FilePath $uninstaller -ArgumentList "/S" -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "Uninstaller failed: $($process.ExitCode)" }
+            if (Test-Path (Join-Path $install "org.example.gallerytest.exe")) { throw "Application was not removed" }
+          } finally {
+            Remove-Item -LiteralPath $certificate.PSPath -Force
+          }

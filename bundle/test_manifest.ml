@@ -583,7 +583,18 @@ let test_windows_validation () =
   Alcotest.(check bool) "nonrecursive uninstall" false (contains nsi "RMDir /r");
   (match Bundle.Windows.script { m with name = "bad ${INJECTION}" } with
    | _ -> Alcotest.fail "accepted an NSIS preprocessor injection"
-   | exception Failure _ -> ())
+   | exception Failure _ -> ());
+  List.iter (fun (thumbprint, timestamp_url) ->
+    match Bundle.Windows.signing ~thumbprint ~timestamp_url with
+    | _ -> Alcotest.fail "accepted invalid Windows signing options"
+    | exception Failure _ | exception Invalid_argument _ -> ()
+  ) [
+    "not-a-thumbprint", None;
+    String.make 39 'A' ^ "G", None;
+    String.make 40 'A', Some "http://example.test";
+    String.make 40 'A', Some "https://";
+    String.make 40 'A', Some "https://invalid host/";
+  ]
 
 let test_windows_packaging () =
   if not Sys.win32 then (
@@ -591,9 +602,11 @@ let test_windows_packaging () =
     let path = Filename.concat temp in
     let previous_path = Sys.getenv_opt "PATH" |> Option.value ~default:"" in
     let previous_race = Sys.getenv_opt "OCAML_BUNDLE_TEST_RACE" |> Option.value ~default:"" in
+    let previous_log = Sys.getenv_opt "OCAML_BUNDLE_TEST_SIGN_LOG" |> Option.value ~default:"" in
     Fun.protect ~finally:(fun () ->
       Unix.putenv "PATH" previous_path;
       Unix.putenv "OCAML_BUNDLE_TEST_RACE" previous_race;
+      Unix.putenv "OCAML_BUNDLE_TEST_SIGN_LOG" previous_log;
       Bundle.Deb.remove_tree temp) (fun () ->
       let compiler = path "makensis" in
       Bundle.Deb.write compiler "#!/bin/sh\ncp program.exe installer.exe\n";
@@ -626,6 +639,42 @@ let test_windows_packaging () =
           (fun () -> really_input_string ic (in_channel_length ic)) in
       Alcotest.(check string) "racing output preserved" "existing" actual;
       Alcotest.(check string) "cwd restored after error" cwd (Sys.getcwd ());
+      Bundle.Deb.write compiler "#!/bin/sh\ncp program.exe installer.exe\n";
+      Unix.chmod compiler 0o755;
+      let signer = path "signtool" in
+      Bundle.Deb.write signer {|#!/bin/sh
+printf '%s\n' "$@" > "$OCAML_BUNDLE_TEST_SIGN_LOG"
+for arg do target="$arg"; done
+printf signed >> "$target"
+|};
+      Unix.chmod signer 0o755;
+      let log = path "sign-log" in
+      Unix.putenv "OCAML_BUNDLE_TEST_SIGN_LOG" log;
+      let thumbprint = String.make 40 'A' in
+      let signing = Bundle.Windows.signing ~thumbprint
+          ~timestamp_url:(Some "https://timestamp.example.test") in
+      let signed = path "signed.exe" in
+      Bundle.Windows.package ~signing ~manifest_path ~output:signed m;
+      let read file =
+        let ic = open_in_bin file in
+        Fun.protect ~finally:(fun () -> close_in_noerr ic)
+          (fun () -> really_input_string ic (in_channel_length ic))
+      in
+      Alcotest.(check string) "signed before publication" (payload ^ "signed") (read signed);
+      Alcotest.(check bool) "timestamp and digest options" true
+        (contains (read log) ("sign\n/sha1\n" ^ thumbprint ^
+          "\n/fd\nSHA256\n/tr\nhttps://timestamp.example.test\n/td\nSHA256\n"));
+      let untimed = Bundle.Windows.signing ~thumbprint ~timestamp_url:None in
+      Bundle.Windows.package ~signing:untimed ~manifest_path ~output:(path "untimed.exe") m;
+      Alcotest.(check bool) "timestamp omitted" false (contains (read log) "/tr\n");
+      Bundle.Deb.write signer "#!/bin/sh\nexit 2\n";
+      Unix.chmod signer 0o755;
+      let sign_failed = path "sign-failed.exe" in
+      (match Bundle.Windows.package ~signing ~manifest_path ~output:sign_failed m with
+       | () -> Alcotest.fail "ignored SignTool warning"
+       | exception Failure message when message = "signtool failed" -> ()
+       | exception exn -> raise exn);
+      Alcotest.(check bool) "failed signature not published" false (Sys.file_exists sign_failed);
       Bundle.Deb.write compiler "#!/bin/sh\nexit 1\n";
       Unix.chmod compiler 0o755;
       let failed = path "failed.exe" in

@@ -184,8 +184,24 @@ to prevent NSIS script injection.
 
 The installer does not bundle WebView2 or any other runtime dependencies:
 applications using WebView2 require its runtime to be installed separately.
-It is unsigned, does not verify target architecture, and does not yet support
-WebView2 bootstrapper configuration or file/URL associations.
+It does not verify target architecture or support WebView2 bootstrapper
+configuration or file/URL associations.
 
-Not yet done: Windows signing, Linux formats other than `.deb`, release CI,
-Lwt runner, streaming channels, and Phase 5 OS capability packages.
+To sign the installer, put Windows SDK `signtool.exe` on `PATH` and provide
+the 40-digit SHA-1 thumbprint of a code-signing certificate with an accessible
+private key in the current user's `My` certificate store:
+
+```powershell
+opam exec -- dune exec ocaml-bundle -- nsis --manifest bundle.sexp --output MyApp-setup.exe `
+  --windows-sign THUMBPRINT --windows-timestamp https://timestamp.example.com
+```
+
+The RFC 3161 timestamp URL is optional; SHA-256 is used for both file and
+timestamp digests. Signing or timestamping warnings fail the build. Only the
+installer is signed; this does not sign the application executable or the
+NSIS-generated uninstaller. No private keys or passwords are stored in the
+manifest. Self-signed certificates are suitable for testing, not public trust.
+
+Not yet done: Windows app and uninstaller signing, Linux formats other than
+`.deb`, release CI, Lwt runner, streaming channels, and Phase 5 OS capability
+packages.

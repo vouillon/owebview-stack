@@ -1,5 +1,19 @@
 let fail fmt = Printf.ksprintf failwith fmt
 
+type signing = { thumbprint : string; timestamp_url : string option }
+
+let signing ~thumbprint ~timestamp_url =
+  let hex = function '0'..'9' | 'a'..'f' | 'A'..'F' -> true | _ -> false in
+  if String.length thumbprint <> 40 || not (String.for_all hex thumbprint) then
+    fail "Windows signing thumbprint must be 40 hexadecimal characters";
+  Option.iter (fun url ->
+    Manifest.text "Windows timestamp URL" url;
+    if not (String.starts_with ~prefix:"https://" url) ||
+       String.length url <= 8 || String.contains url ' ' then
+      fail "Windows timestamp URL must be an HTTPS URL"
+  ) timestamp_url;
+  { thumbprint; timestamp_url }
+
 let check_executable path =
   let ic = open_in_bin path in
   Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
@@ -69,7 +83,7 @@ let publish source output =
       close_out oc;
       complete := true))
 
-let package ~manifest_path ~output (m : Manifest.t) =
+let package ?signing ~manifest_path ~output (m : Manifest.t) =
   if not m.windows then fail "manifest requires a windows section";
   if not (Filename.check_suffix output ".exe") then fail "output must end in .exe";
   (match Unix.lstat output with
@@ -92,8 +106,17 @@ let package ~manifest_path ~output (m : Manifest.t) =
     Fun.protect ~finally:(fun () -> Unix.chdir cwd) (fun () ->
       Unix.chdir temp;
       Deb.run "makensis" [ "installer.nsi" ]);
-    publish (Filename.concat temp "installer.exe") output)
+    let installer = Filename.concat temp "installer.exe" in
+    Option.iter (fun (signing : signing) ->
+      let args = [ "sign"; "/sha1"; signing.thumbprint; "/fd"; "SHA256" ] in
+      let args = args @
+        (match signing.timestamp_url with
+         | None -> []
+         | Some url -> [ "/tr"; url; "/td"; "SHA256" ]) in
+      Deb.run "signtool" (args @ [ installer ])
+    ) signing;
+    publish installer output)
 
-let build ~manifest_path ~output m =
+let build ?signing ~manifest_path ~output m =
   if not Sys.win32 then fail "NSIS packaging requires Windows";
-  package ~manifest_path ~output m
+  package ?signing ~manifest_path ~output m

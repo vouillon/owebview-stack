@@ -6,6 +6,8 @@ let () =
   let timestamp = ref false in
   let sign_dmg = ref false in
   let notary_profile = ref None in
+  let windows_identity = ref None in
+  let windows_timestamp = ref None in
   let usage = "ocaml-bundle (deb|app|dmg|nsis) --manifest bundle.sexp --output PATH" in
   let options = [
     "--manifest", Arg.Set_string manifest, "PATH  manifest (default: bundle.sexp)";
@@ -15,6 +17,10 @@ let () =
     "--sign-dmg", Arg.Set sign_dmg, " also sign the disk image (requires --sign)";
     "--notary-profile", Arg.String (fun s -> notary_profile := Some s),
       "PROFILE  notarize and staple the signed app or disk image using a keychain profile";
+    "--windows-sign", Arg.String (fun s -> windows_identity := Some s),
+      "THUMBPRINT  sign the Windows installer with a certificate from the current user's store";
+    "--windows-timestamp", Arg.String (fun s -> windows_timestamp := Some s),
+      "URL  RFC 3161 HTTPS timestamp server for the Windows installer";
   ] in
   Arg.parse options
     (fun s -> match !command with
@@ -31,6 +37,14 @@ let () =
          if !sign_dmg && !identity = None then invalid_arg "--sign-dmg requires --sign";
          if !notary_profile <> None && command <> "dmg" && command <> "app" then
            invalid_arg "--notary-profile requires the app or dmg command";
+         if (!windows_identity <> None || !windows_timestamp <> None) && command <> "nsis" then
+           invalid_arg "Windows signing options require the nsis command";
+         let windows_signing = match !windows_identity, !windows_timestamp with
+           | None, Some _ -> invalid_arg "--windows-timestamp requires --windows-sign"
+           | None, None -> None
+           | Some thumbprint, timestamp_url ->
+               Some (Bundle.Windows.signing ~thumbprint ~timestamp_url)
+         in
          let signing = match !identity with
            | None when !timestamp -> invalid_arg "--timestamp requires --sign"
            | None -> None
@@ -47,7 +61,7 @@ let () =
               ~manifest_path:!manifest ~output:path m
           | "dmg" -> Bundle.Macos.build_dmg ?signing ~sign_dmg:!sign_dmg
               ?notary_profile:!notary_profile ~manifest_path:!manifest ~output:path m
-          | _ -> Bundle.Windows.build ~manifest_path:!manifest ~output:path m);
+          | _ -> Bundle.Windows.build ?signing:windows_signing ~manifest_path:!manifest ~output:path m);
          Printf.printf "Created %s\n%!" path
        with exn ->
          Printf.eprintf "ocaml-bundle: %s\n%!" (Printexc.to_string exn);
