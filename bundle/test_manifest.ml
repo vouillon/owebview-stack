@@ -617,7 +617,7 @@ let test_windows_validation () =
 let test_windows_packaging () =
   if not Sys.win32 then (
     let temp = Filename.temp_dir "ocaml-bundle-nsis-" "" in
-    let path = Filename.concat temp in
+    let path = Filename.concat (Filename.concat temp "alias") in
     let previous_path = Sys.getenv_opt "PATH" |> Option.value ~default:"" in
     let previous_race = Sys.getenv_opt "OCAML_BUNDLE_TEST_RACE" |> Option.value ~default:"" in
     let previous_log = Sys.getenv_opt "OCAML_BUNDLE_TEST_SIGN_LOG" |> Option.value ~default:"" in
@@ -626,7 +626,8 @@ let test_windows_packaging () =
       Unix.putenv "OCAML_BUNDLE_TEST_RACE" previous_race;
       Unix.putenv "OCAML_BUNDLE_TEST_SIGN_LOG" previous_log;
       Bundle.Deb.remove_tree temp) (fun () ->
-      let compiler = path "makensis" in
+      Unix.symlink "." (Filename.concat temp "alias");
+      let compiler = Filename.concat temp "makensis" in
       Bundle.Deb.write compiler "#!/bin/sh\ncp program.exe installer.exe\n";
       Unix.chmod compiler 0o755;
       Unix.putenv "PATH" (temp ^ ":" ^ previous_path);
@@ -736,7 +737,8 @@ printf signed >> "$target"
        | () -> Alcotest.fail "accepted shell metacharacters in temporary path"
        | exception Failure _ -> ());
       Bundle.Deb.write compiler {|#!/bin/sh
-[ "$TEMP" = "$PWD" ] && [ "$TMP" = "$PWD" ] || exit 1
+[ -n "$TEMP" ] && [ "$TEMP" = "$TMP" ] &&
+  [ "$(cd "$TEMP" && pwd -P)" = "$(pwd -P)" ] || exit 1
 grep -F '!uninstfinalize' installer.nsi | grep -F 'signtool sign /sha1' | grep -F '"%1"' >/dev/null || exit 1
 cp program.exe installer.exe
 |};
