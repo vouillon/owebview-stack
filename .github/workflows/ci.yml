@@ -118,12 +118,26 @@ jobs:
           dpkg-deb --info "$RUNNER_TEMP/gallery-test.deb"
           dpkg-deb --extract "$RUNNER_TEMP/gallery-test.deb" "$RUNNER_TEMP/gallery-extracted"
           opam exec -- xvfb-run -a timeout 90 "$RUNNER_TEMP/gallery-extracted/usr/bin/org.example.gallerytest"
-      - name: Package gallery (Linux)
-        if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch'
+      - name: Select gallery version
+        id: gallery_version
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
         env:
-          GALLERY_VERSION: ${{ inputs.version }}
+          VERSION_INPUT: ${{ inputs.version }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
         run: |
-          [[ "$GALLERY_VERSION" =~ ^[0-9]{1,9}(\.[0-9]{1,9}){0,2}$ ]] || { echo "Invalid version" >&2; exit 1; }
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then version="$VERSION_INPUT"; else version="${REF_NAME#refs/tags/v}"; fi
+          if [[ ! "$version" =~ ^[0-9]{1,9}(\.[0-9]{1,9}){0,2}$ ]]; then
+            if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then echo "Invalid version" >&2; exit 1; fi
+            echo "Skipping non-numeric version tag"
+            exit 0
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Package gallery (Linux)
+        if: runner.os == 'Linux' && steps.gallery_version.outputs.version != ''
+        env:
+          GALLERY_VERSION: ${{ steps.gallery_version.outputs.version }}
+        run: |
           cat > "$RUNNER_TEMP/gallery-release.sexp" <<EOF
           (app (name "Gallery Example") (bundle_id "org.example.gallery")
             (version "$GALLERY_VERSION-1")
@@ -136,18 +150,17 @@ jobs:
           opam exec -- dune exec ocaml-bundle -- deb --manifest "$RUNNER_TEMP/gallery-release.sexp" --output "$RUNNER_TEMP/gallery-linux.deb"
           dpkg-deb --info "$RUNNER_TEMP/gallery-linux.deb"
       - name: Upload gallery (Linux)
-        if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch'
+        if: runner.os == 'Linux' && steps.gallery_version.outputs.version != ''
         uses: actions/upload-artifact@v4
         with:
           name: gallery-linux
           path: ${{ runner.temp }}/gallery-linux.deb
           if-no-files-found: error
       - name: Package gallery (macOS)
-        if: runner.os == 'macOS' && github.event_name == 'workflow_dispatch'
+        if: runner.os == 'macOS' && steps.gallery_version.outputs.version != ''
         env:
-          GALLERY_VERSION: ${{ inputs.version }}
+          GALLERY_VERSION: ${{ steps.gallery_version.outputs.version }}
         run: |
-          [[ "$GALLERY_VERSION" =~ ^[0-9]{1,9}(\.[0-9]{1,9}){0,2}$ ]] || { echo "Invalid version" >&2; exit 1; }
           cat > "$RUNNER_TEMP/gallery-release.sexp" <<EOF
           (app (name "Gallery Example") (bundle_id "org.example.gallery")
             (version "$GALLERY_VERSION")
@@ -158,7 +171,7 @@ jobs:
           opam exec -- dune exec ocaml-bundle -- dmg --manifest "$RUNNER_TEMP/gallery-release.sexp" --output "$RUNNER_TEMP/gallery-macos.dmg"
           hdiutil verify "$RUNNER_TEMP/gallery-macos.dmg"
       - name: Upload gallery (macOS)
-        if: runner.os == 'macOS' && github.event_name == 'workflow_dispatch'
+        if: runner.os == 'macOS' && steps.gallery_version.outputs.version != ''
         uses: actions/upload-artifact@v4
         with:
           name: gallery-macos
@@ -331,13 +344,28 @@ jobs:
               Remove-Item -LiteralPath $certificate.PSPath -Force
             }
           }
+      - name: Select gallery version
+        id: gallery_version
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+        shell: bash
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
+        run: |
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then version="$VERSION_INPUT"; else version="${REF_NAME#refs/tags/v}"; fi
+          if [[ ! "$version" =~ ^[0-9]{1,9}(\.[0-9]{1,9}){0,2}$ ]]; then
+            if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then echo "Invalid version" >&2; exit 1; fi
+            echo "Skipping non-numeric version tag"
+            exit 0
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Package gallery (Windows)
-        if: github.event_name == 'workflow_dispatch'
+        if: steps.gallery_version.outputs.version != ''
         shell: pwsh
         env:
-          GALLERY_VERSION: ${{ inputs.version }}
+          GALLERY_VERSION: ${{ steps.gallery_version.outputs.version }}
         run: |
-          if ($env:GALLERY_VERSION -cnotmatch '\A[0-9]{1,9}(\.[0-9]{1,9}){0,2}\z') { throw "Invalid version" }
           $exe = (Join-Path $env:GITHUB_WORKSPACE "_build/default/examples/phase3-gallery/main.exe") -replace '\\', '/'
           $manifest = @"
           (app (name "Gallery Example") (bundle_id "org.example.gallery")
@@ -350,7 +378,7 @@ jobs:
           opam exec -- dune exec ocaml-bundle -- nsis --manifest $manifestPath --output $output
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload gallery (Windows)
-        if: github.event_name == 'workflow_dispatch'
+        if: steps.gallery_version.outputs.version != ''
         uses: actions/upload-artifact@v4
         with:
           name: gallery-windows
