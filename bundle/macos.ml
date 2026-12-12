@@ -7,6 +7,13 @@ let signing ~identity ~timestamp =
   if identity = "-" && timestamp then fail "ad-hoc signatures cannot use a secure timestamp";
   { identity; timestamp }
 
+let check_notarization ~profile ~signing =
+  Manifest.text "notary keychain profile" profile;
+  if String.starts_with ~prefix:"-" profile then fail "invalid notary keychain profile";
+  match signing with
+  | Some { identity; timestamp = true } when identity <> "-" -> ()
+  | _ -> fail "notarization requires a signed disk image and a secure timestamp"
+
 let xml_escape s =
   if not (String.is_valid_utf_8 s) then fail "plist text must be valid UTF-8";
   let rec check i =
@@ -134,7 +141,22 @@ let build ?signing ~manifest_path ~output (m : Manifest.t) =
   check_libraries (Deb.output_lines "otool" [ "-arch"; "all"; "-L"; exe ]);
   assemble ?signing ~manifest_path ~output m mac
 
-let package_dmg ?image_signing ~output ~bundle_id ~make_app () =
+let submit_notarization ~profile image =
+  let args = [| "xcrun"; "notarytool"; "submit"; image; "--keychain-profile"; profile;
+                "--wait"; "--output-format"; "plist" |] in
+  let ic = Unix.open_process_args_in "xcrun" args in
+  let lines = ref [] in
+  (try while true do lines := input_line ic :: !lines done with End_of_file -> ());
+  let status = Unix.close_process_in ic in
+  let result = String.concat "\n" (List.rev !lines) ^ "\n" in
+  if status <> Unix.WEXITED 0 then (
+    prerr_string result;
+    fail "notarytool submit failed"
+  );
+  result
+
+let package_dmg ?image_signing ?notary_profile ~output ~bundle_id ~make_app () =
+  Option.iter (fun profile -> check_notarization ~profile ~signing:image_signing) notary_profile;
   if not (Filename.check_suffix output ".dmg") then fail "output must end in .dmg";
   (match Unix.lstat output with
    | _ -> raise (Unix.Unix_error (Unix.EEXIST, "link", output))
@@ -155,11 +177,26 @@ let package_dmg ?image_signing ~output ~bundle_id ~make_app () =
                             (if signing.timestamp then "--timestamp" else "--timestamp=none");
                             image ]
     ) image_signing;
+    Option.iter (fun profile ->
+      let result = submit_notarization ~profile image in
+      let report = Filename.concat temp "notary-result.plist" in
+      Deb.write report result;
+      let status =
+        try Deb.output_lines "plutil" [ "-extract"; "status"; "raw"; "-o"; "-"; report ]
+        with exn -> prerr_string result; raise exn
+      in
+      if status <> [ "Accepted" ] then (
+        prerr_string result;
+        fail "notarization was not accepted"
+      );
+      Deb.run "xcrun" [ "stapler"; "staple"; image ]
+    ) notary_profile;
     Unix.chmod image 0o644;
     Unix.link image output)
 
-let build_dmg ?signing ?(sign_dmg = false) ~manifest_path ~output (m : Manifest.t) =
+let build_dmg ?signing ?(sign_dmg = false) ?notary_profile ~manifest_path ~output (m : Manifest.t) =
   if sign_dmg && Option.is_none signing then fail "disk-image signing requires a signing identity";
   let image_signing = if sign_dmg then signing else None in
-  package_dmg ?image_signing ~output ~bundle_id:m.bundle_id
+  Option.iter (fun profile -> check_notarization ~profile ~signing:image_signing) notary_profile;
+  package_dmg ?image_signing ?notary_profile ~output ~bundle_id:m.bundle_id
     ~make_app:(fun app -> build ?signing ~manifest_path ~output:app m) ()

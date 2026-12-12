@@ -389,6 +389,96 @@ let test_macos_signing () =
          | _ -> Alcotest.fail "accepted a timestamp for ad-hoc signing"
          | exception Failure _ -> ())))
 
+let test_dmg_notarization () =
+  if not Sys.win32 then (
+    let temp = Filename.temp_dir "ocaml-bundle-notary-" "" in
+    let path = Filename.concat temp in
+    let vars = [ "PATH"; "BUNDLE_TEST_LOG"; "BUNDLE_TEST_STATUS"; "BUNDLE_TEST_FAILURE" ] in
+    let previous = List.map (fun v -> v, Option.value ~default:"" (Sys.getenv_opt v)) vars in
+    Fun.protect
+      ~finally:(fun () ->
+        List.iter (fun (v, value) -> Unix.putenv v value) previous;
+        Bundle.Deb.remove_tree temp)
+      (fun () ->
+        let tool name contents =
+          let file = path name in
+          Bundle.Deb.write file contents;
+          Unix.chmod file 0o755
+        in
+        tool "hdiutil" "#!/bin/sh\nshift 8\nprintf image > \"$2\"\n";
+        tool "codesign" "#!/bin/sh\nprintf signed >> \"$5\"\nprintf 'sign\\n' >> \"$BUNDLE_TEST_LOG\"\n";
+        tool "xcrun" {|#!/bin/sh
+if [ "$1" = notarytool ] && [ "$2" = submit ]; then
+  [ "$(cat "$3")" = imagesigned ] && [ "$4" = --keychain-profile ] &&
+    [ "$5" = "profile with spaces" ] && [ "$6" = --wait ] &&
+    [ "$7" = --output-format ] && [ "$8" = plist ] || exit 1
+  printf 'submit\n' >> "$BUNDLE_TEST_LOG"
+  [ "$BUNDLE_TEST_FAILURE" != submit ] || exit 1
+  if [ "$BUNDLE_TEST_FAILURE" = parse ]; then
+    printf 'not a plist\n'
+  else
+    printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+      '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">' \
+      '<plist version="1.0"><dict><key>status</key>' \
+      "<string>$BUNDLE_TEST_STATUS</string></dict></plist>"
+  fi
+elif [ "$1" = stapler ] && [ "$2" = staple ]; then
+  printf 'staple\n' >> "$BUNDLE_TEST_LOG"
+  [ "$BUNDLE_TEST_FAILURE" != staple ] || exit 1
+  printf stapled >> "$3"
+else
+  exit 1
+fi
+|};
+        if not (Sys.file_exists "/usr/bin/sw_vers") then tool "plutil" {|#!/bin/sh
+[ "$1" = -extract ] && [ "$2" = status ] && [ "$3" = raw ] &&
+  [ "$4" = -o ] && [ "$5" = - ] || exit 1
+[ "$BUNDLE_TEST_FAILURE" != parse ] || exit 1
+if grep -q '<string>Accepted</string>' "$6"; then echo Accepted; else echo Invalid; fi
+|};
+        Unix.putenv "PATH" (temp ^ ":" ^ List.assoc "PATH" previous);
+        Unix.putenv "BUNDLE_TEST_LOG" (path "log");
+        Unix.putenv "BUNDLE_TEST_STATUS" "Accepted";
+        Unix.putenv "BUNDLE_TEST_FAILURE" "";
+        let signing = Bundle.Macos.signing ~identity:"Developer ID Application: Example" ~timestamp:true in
+        let make_app app = Unix.mkdir app 0o755 in
+        let create output = Bundle.Macos.package_dmg ~image_signing:signing
+            ~notary_profile:"profile with spaces" ~output ~bundle_id:"org.example.test" ~make_app () in
+        let read file =
+          let ic = open_in_bin file in
+          Fun.protect ~finally:(fun () -> close_in_noerr ic)
+            (fun () -> really_input_string ic (in_channel_length ic))
+        in
+        let output = path "accepted.dmg" in
+        create output;
+        Alcotest.(check string) "stapled before publication" "imagesignedstapled" (read output);
+        Alcotest.(check string) "sign, submit, staple order" "sign\nsubmit\nstaple\n" (read (path "log"));
+        List.iter (fun (stage, status) ->
+          Bundle.Deb.write (path "log") "";
+          Unix.putenv "BUNDLE_TEST_STATUS" status;
+          Unix.putenv "BUNDLE_TEST_FAILURE" stage;
+          let output = path (stage ^ ".dmg") in
+          (match create output with
+           | () -> Alcotest.fail ("ignored notarization failure: " ^ stage)
+           | exception Failure _ -> ());
+          Alcotest.(check bool) "failed image not published" false (Sys.file_exists output);
+          if stage <> "staple" then
+            Alcotest.(check bool) "no stapling on failure" false (contains (read (path "log")) "staple")
+        ) [ "rejected", "Invalid"; "submit", "Accepted"; "parse", "Accepted"; "staple", "Accepted" ];
+        List.iter (fun (profile, image_signing) ->
+          match Bundle.Macos.package_dmg ?image_signing ~notary_profile:profile
+                  ~output:(path "invalid.dmg") ~bundle_id:"org.example.test" ~make_app () with
+          | () -> Alcotest.fail "accepted invalid notarization options"
+          | exception Failure _ -> ()
+        ) [
+          "profile", None;
+          "profile", Some (Bundle.Macos.signing ~identity:"-" ~timestamp:false);
+          "profile", Some (Bundle.Macos.signing ~identity:"Developer ID Application: Example" ~timestamp:false);
+          "-bad", Some signing;
+        ];
+        Alcotest.(check bool) "temporary files removed" false
+          (Array.exists (String.starts_with ~prefix:".ocaml-bundle-") (Sys.readdir temp))))
+
 let pe_fixture machine magic flags =
   let bytes = Bytes.make 256 '\000' in
   let byte offset value = Bytes.set bytes offset (Char.chr value) in
@@ -492,6 +582,7 @@ let () =
       Alcotest.test_case "Mach-O and plist validation" `Quick test_macos_validation;
       Alcotest.test_case "disk image publication" `Quick test_dmg_packaging;
       Alcotest.test_case "optional code signing" `Quick test_macos_signing;
+      Alcotest.test_case "disk image notarization" `Quick test_dmg_notarization;
     ];
     "windows", [
       Alcotest.test_case "PE and NSIS validation" `Quick test_windows_validation;

@@ -5,6 +5,7 @@ let () =
   let identity = ref None in
   let timestamp = ref false in
   let sign_dmg = ref false in
+  let notary_profile = ref None in
   let usage = "ocaml-bundle (deb|app|dmg|nsis) --manifest bundle.sexp --output PATH" in
   let options = [
     "--manifest", Arg.Set_string manifest, "PATH  manifest (default: bundle.sexp)";
@@ -12,6 +13,8 @@ let () =
     "--sign", Arg.String (fun s -> identity := Some s), "IDENTITY  sign the macOS app (- for ad-hoc)";
     "--timestamp", Arg.Set timestamp, " request a secure timestamp when signing";
     "--sign-dmg", Arg.Set sign_dmg, " also sign the disk image (requires --sign)";
+    "--notary-profile", Arg.String (fun s -> notary_profile := Some s),
+      "PROFILE  notarize and staple the signed disk image using a keychain profile";
   ] in
   Arg.parse options
     (fun s -> match !command with
@@ -26,16 +29,23 @@ let () =
            invalid_arg "signing options are only available for macOS packages";
          if !sign_dmg && command <> "dmg" then invalid_arg "--sign-dmg requires the dmg command";
          if !sign_dmg && !identity = None then invalid_arg "--sign-dmg requires --sign";
+         if !notary_profile <> None && command <> "dmg" then
+           invalid_arg "--notary-profile requires the dmg command";
          let signing = match !identity with
            | None when !timestamp -> invalid_arg "--timestamp requires --sign"
            | None -> None
            | Some identity -> Some (Bundle.Macos.signing ~identity ~timestamp:!timestamp)
          in
+         Option.iter (fun profile ->
+           Bundle.Macos.check_notarization ~profile
+             ~signing:(if !sign_dmg then signing else None)
+         ) !notary_profile;
          let m = Bundle.Manifest.load !manifest in
          (match command with
           | "deb" -> Bundle.Deb.build ~manifest_path:!manifest ~output:path m
           | "app" -> Bundle.Macos.build ?signing ~manifest_path:!manifest ~output:path m
-          | "dmg" -> Bundle.Macos.build_dmg ?signing ~sign_dmg:!sign_dmg ~manifest_path:!manifest ~output:path m
+          | "dmg" -> Bundle.Macos.build_dmg ?signing ~sign_dmg:!sign_dmg
+              ?notary_profile:!notary_profile ~manifest_path:!manifest ~output:path m
           | _ -> Bundle.Windows.build ~manifest_path:!manifest ~output:path m);
          Printf.printf "Created %s\n%!" path
        with exn ->

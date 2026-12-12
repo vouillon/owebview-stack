@@ -147,8 +147,21 @@ app with hardened runtime, or `--sign -` for an ad-hoc signature. Add
 non-ad-hoc identity). A `(entitlements "path/to/entitlements.plist")` field
 in the `macos` section requires signing and supplies the entitlements file.
 Paths are relative to the manifest. For `.dmg`, add `--sign-dmg` to sign the
-image as well as the contained app; this requires `--sign`. Notarization and
-icon conversion are not implemented.
+image as well as the contained app; this requires `--sign`.
+
+To notarize and staple the disk image, first store Apple notarization credentials
+in a keychain profile with `xcrun notarytool store-credentials`, then run:
+
+```sh
+dune exec ocaml-bundle -- dmg --manifest bundle.sexp --output MyApp.dmg \
+  --sign "Developer ID Application: ..." --timestamp --sign-dmg \
+  --notary-profile "my-profile"
+```
+
+Notarization requires a Developer ID signing identity, secure timestamps,
+network access, and an accessible keychain profile. It submits the signed
+image to Apple and publishes the output only after acceptance and stapling.
+Standalone `.app` notarization and icon conversion are not implemented.
 
 ## Windows NSIS packaging
 
