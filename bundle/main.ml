@@ -9,6 +9,7 @@ let () =
   let windows_identity = ref None in
   let windows_timestamp = ref None in
   let windows_sign_app = ref false in
+  let windows_sign_uninstaller = ref false in
   let usage = "ocaml-bundle (deb|app|dmg|nsis) --manifest bundle.sexp --output PATH" in
   let options = [
     "--manifest", Arg.Set_string manifest, "PATH  manifest (default: bundle.sexp)";
@@ -24,6 +25,8 @@ let () =
       "URL  RFC 3161 HTTPS timestamp server for the Windows installer";
     "--windows-sign-app", Arg.Set windows_sign_app,
       " also sign the packaged app executable (requires --windows-sign)";
+    "--windows-sign-uninstaller", Arg.Set windows_sign_uninstaller,
+      " also sign the NSIS uninstaller (requires --windows-sign)";
   ] in
   Arg.parse options
     (fun s -> match !command with
@@ -40,11 +43,14 @@ let () =
          if !sign_dmg && !identity = None then invalid_arg "--sign-dmg requires --sign";
          if !notary_profile <> None && command <> "dmg" && command <> "app" then
            invalid_arg "--notary-profile requires the app or dmg command";
-         if (!windows_identity <> None || !windows_timestamp <> None || !windows_sign_app) &&
+         if (!windows_identity <> None || !windows_timestamp <> None || !windows_sign_app ||
+             !windows_sign_uninstaller) &&
             command <> "nsis" then
            invalid_arg "Windows signing options require the nsis command";
          if !windows_sign_app && !windows_identity = None then
            invalid_arg "--windows-sign-app requires --windows-sign";
+         if !windows_sign_uninstaller && !windows_identity = None then
+           invalid_arg "--windows-sign-uninstaller requires --windows-sign";
          let windows_signing = match !windows_identity, !windows_timestamp with
            | None, Some _ -> invalid_arg "--windows-timestamp requires --windows-sign"
            | None, None -> None
@@ -68,6 +74,7 @@ let () =
           | "dmg" -> Bundle.Macos.build_dmg ?signing ~sign_dmg:!sign_dmg
               ?notary_profile:!notary_profile ~manifest_path:!manifest ~output:path m
           | _ -> Bundle.Windows.build ?signing:windows_signing ~sign_app:!windows_sign_app
+              ~sign_uninstaller:!windows_sign_uninstaller
               ~manifest_path:!manifest ~output:path m);
          Printf.printf "Created %s\n%!" path
        with exn ->

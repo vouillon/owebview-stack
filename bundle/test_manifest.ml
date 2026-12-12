@@ -608,7 +608,11 @@ let test_windows_validation () =
     String.make 40 'A', Some "http://example.test";
     String.make 40 'A', Some "https://";
     String.make 40 'A', Some "https://invalid host/";
-  ]
+  ];
+  let forged : Bundle.Windows.signing = { thumbprint = "bad\" & command"; timestamp_url = None } in
+  (match Bundle.Windows.script ~uninstaller_signing:forged m with
+   | _ -> Alcotest.fail "accepted an unsafe signing command"
+   | exception Failure _ -> ())
 
 let test_windows_packaging () =
   if not Sys.win32 then (
@@ -680,6 +684,10 @@ printf signed >> "$target"
       let thumbprint = String.make 40 'A' in
       let signing = Bundle.Windows.signing ~thumbprint
           ~timestamp_url:(Some "https://timestamp.example.test") in
+      Alcotest.(check bool) "uninstaller signer settings" true
+        (contains (Bundle.Windows.script ~uninstaller_signing:signing m)
+          ("!uninstfinalize 'signtool sign /sha1 " ^ thumbprint ^
+           " /fd SHA256 /tr https://timestamp.example.test /td SHA256 \"%1\"' = 0"));
       let signed = path "signed.exe" in
       Bundle.Windows.package ~signing ~manifest_path ~output:signed m;
       let read file =
@@ -711,6 +719,36 @@ printf signed >> "$target"
       (match Bundle.Windows.package ~sign_app:true ~manifest_path ~output:(path "missing-cert.exe") m with
        | () -> Alcotest.fail "signed an app without a certificate"
        | exception Failure _ -> ());
+      (match Bundle.Windows.package ~sign_uninstaller:true ~manifest_path
+               ~output:(path "missing-uninstaller-cert.exe") m with
+       | () -> Alcotest.fail "signed an uninstaller without a certificate"
+       | exception Failure _ -> ());
+      let unsafe = Bundle.Windows.signing ~thumbprint
+          ~timestamp_url:(Some "https://example.test/ts?arg=x&other=y") in
+      (match Bundle.Windows.package ~signing:unsafe ~sign_uninstaller:true ~manifest_path
+               ~output:(path "unsafe-url.exe") m with
+       | () -> Alcotest.fail "accepted shell metacharacters in timestamp URL"
+       | exception Failure _ -> ());
+      let unsafe_dir = path "unsafe%dir" in
+      Unix.mkdir unsafe_dir 0o755;
+      (match Bundle.Windows.package ~signing ~sign_uninstaller:true ~manifest_path
+               ~output:(Filename.concat unsafe_dir "setup.exe") m with
+       | () -> Alcotest.fail "accepted shell metacharacters in temporary path"
+       | exception Failure _ -> ());
+      Bundle.Deb.write compiler {|#!/bin/sh
+[ "$TEMP" = "$PWD" ] && [ "$TMP" = "$PWD" ] || exit 1
+grep -F '!uninstfinalize' installer.nsi | grep -F 'signtool sign /sha1' | grep -F '"%1"' >/dev/null || exit 1
+cp program.exe installer.exe
+|};
+      Unix.chmod compiler 0o755;
+      let before_temp = Sys.getenv_opt "TEMP" and before_tmp = Sys.getenv_opt "TMP" in
+      let uninstaller_signed = path "uninstaller-signed.exe" in
+      Bundle.Windows.package ~signing ~sign_uninstaller:true ~manifest_path ~output:uninstaller_signed m;
+      Alcotest.(check string) "uninstaller signing setup published" (payload ^ "signed") (read uninstaller_signed);
+      Alcotest.(check bool) "parent temporary environment unchanged" true
+        (before_temp = Sys.getenv_opt "TEMP" && before_tmp = Sys.getenv_opt "TMP");
+      Bundle.Deb.write compiler "#!/bin/sh\ncp program.exe installer.exe\n";
+      Unix.chmod compiler 0o755;
       Bundle.Deb.write signer "#!/bin/sh\nexit 2\n";
       Unix.chmod signer 0o755;
       let sign_failed = path "sign-failed.exe" in
@@ -749,7 +787,55 @@ let test_real_nsis () =
         windows_webview2_bootstrapper = Some "bootstrapper.exe" } in
       let output = path "setup.exe" in
       Bundle.Windows.package ~manifest_path:(path "bundle.sexp") ~output m;
-      Alcotest.(check bool) "real NSIS installer created" true (Sys.file_exists output)))
+      Alcotest.(check bool) "real NSIS installer created" true (Sys.file_exists output);
+      if not Sys.win32 then (
+        let previous_path = Option.value ~default:"" (Sys.getenv_opt "PATH") in
+        let previous_log = Option.value ~default:"" (Sys.getenv_opt "BUNDLE_REAL_NSIS_LOG") in
+        let previous_fail = Option.value ~default:"" (Sys.getenv_opt "BUNDLE_REAL_NSIS_FAIL") in
+        let log = path "sign-log" in
+        Fun.protect
+          ~finally:(fun () ->
+            Unix.putenv "PATH" previous_path;
+            Unix.putenv "BUNDLE_REAL_NSIS_LOG" previous_log;
+            Unix.putenv "BUNDLE_REAL_NSIS_FAIL" previous_fail;
+            if Sys.file_exists log then (
+              let ic = open_in log in
+              let paths = Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
+                let rec read acc = match input_line ic with
+                  | line -> read (line :: acc) | exception End_of_file -> acc
+                in read []) in
+              List.iter (fun file ->
+                if String.starts_with ~prefix:"/tmp/makensis" file && Sys.file_exists file then Sys.remove file
+              ) paths))
+          (fun () ->
+            let tool = path "signtool" in
+            Bundle.Deb.write tool {|#!/bin/sh
+for arg do target="$arg"; done
+printf '%s\n' "$target" >> "$BUNDLE_REAL_NSIS_LOG"
+[ -f "$target" ] || exit 1
+[ "$BUNDLE_REAL_NSIS_FAIL" != yes ] || exit 2
+|};
+            Unix.chmod tool 0o755;
+            Unix.putenv "PATH" (temp ^ ":" ^ previous_path);
+            Unix.putenv "BUNDLE_REAL_NSIS_LOG" log;
+            Unix.putenv "BUNDLE_REAL_NSIS_FAIL" "";
+            let signing = Bundle.Windows.signing ~thumbprint:(String.make 40 'A') ~timestamp_url:None in
+            Bundle.Windows.package ~signing ~sign_uninstaller:true
+              ~manifest_path:(path "bundle.sexp") ~output:(path "signed.exe") m;
+            let ic = open_in log in
+            let targets = Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
+              let rec read acc = match input_line ic with
+                | line -> read (line :: acc) | exception End_of_file -> List.rev acc
+              in read []) in
+            Alcotest.(check int) "real NSIS signs uninstaller and installer" 2 (List.length targets);
+            Unix.putenv "BUNDLE_REAL_NSIS_FAIL" "yes";
+            let failed = path "failed-uninstaller.exe" in
+            (match Bundle.Windows.package ~signing ~sign_uninstaller:true
+                     ~manifest_path:(path "bundle.sexp") ~output:failed m with
+             | () -> Alcotest.fail "real NSIS ignored uninstaller signing failure"
+             | exception Failure message when message = "makensis failed" -> ()
+             | exception exn -> raise exn);
+            Alcotest.(check bool) "failed uninstaller signing not published" false (Sys.file_exists failed)))))
 
 let test_windows_runtime_installation () =
   match Sys.win32, Sys.getenv_opt "OCAML_BUNDLE_TEST_WV2_FAKE" with

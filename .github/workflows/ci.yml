@@ -229,19 +229,24 @@ jobs:
           $certificate = New-SelfSignedCertificate -Type CodeSigningCert `
             -Subject "CN=ocaml-bundle CI" -CertStoreLocation "Cert:\CurrentUser\My" `
             -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256
+          $rootStore = [System.Security.Cryptography.X509Certificates.X509Store]::new("Root", "CurrentUser")
+          $trusted = $false
           try {
+            $rootStore.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
+            $rootStore.Add($certificate)
+            $trusted = $true
             $setup = Join-Path $env:RUNNER_TEMP "gallery-signed-setup.exe"
             $manifestPath = Join-Path $env:RUNNER_TEMP "windows-bundle.sexp"
             $source = Join-Path $env:GITHUB_WORKSPACE "_build/default/examples/phase3-gallery/gallery_selftest.exe"
             $originalHash = (Get-FileHash -Algorithm SHA256 $source).Hash
             opam exec -- dune exec ocaml-bundle -- nsis --manifest $manifestPath --output $setup `
-              --windows-sign $certificate.Thumbprint --windows-sign-app
+              --windows-sign $certificate.Thumbprint --windows-sign-app --windows-sign-uninstaller
             if ($LASTEXITCODE -ne 0) { throw "Signed installer build failed: $LASTEXITCODE" }
             if ((Get-FileHash -Algorithm SHA256 $source).Hash -ne $originalHash) { throw "Source executable changed" }
             $signature = Get-AuthenticodeSignature -FilePath $setup
             if ($signature.SignerCertificate.Thumbprint -ne $certificate.Thumbprint -or
-                $signature.Status -notin @("Valid", "NotTrusted")) {
-              throw "Unexpected installer signature: $($signature.Status)"
+                $signature.Status -ne "Valid") {
+              throw "Unexpected installer signature: $($signature.Status) $($signature.StatusMessage)"
             }
             $install = Join-Path $env:RUNNER_TEMP "gallery-signed-install"
             $process = Start-Process -FilePath $setup -ArgumentList "/S /D=$install" -Wait -PassThru
@@ -249,15 +254,25 @@ jobs:
             $app = Join-Path $install "org.example.gallerytest.exe"
             $appSignature = Get-AuthenticodeSignature -FilePath $app
             if ($appSignature.SignerCertificate.Thumbprint -ne $certificate.Thumbprint -or
-                $appSignature.Status -notin @("Valid", "NotTrusted")) {
-              throw "Unexpected application signature: $($appSignature.Status)"
+                $appSignature.Status -ne "Valid") {
+              throw "Unexpected application signature: $($appSignature.Status) $($appSignature.StatusMessage)"
             }
             opam exec -- $app
             if ($LASTEXITCODE -ne 0) { throw "Installed self-test failed: $LASTEXITCODE" }
             $uninstaller = Join-Path $install "uninstall-org.example.gallerytest.exe"
+            $uninstallSignature = Get-AuthenticodeSignature -FilePath $uninstaller
+            if ($uninstallSignature.SignerCertificate.Thumbprint -ne $certificate.Thumbprint -or
+                $uninstallSignature.Status -ne "Valid") {
+              throw "Unexpected uninstaller signature: $($uninstallSignature.Status) $($uninstallSignature.StatusMessage)"
+            }
             $process = Start-Process -FilePath $uninstaller -ArgumentList "/S" -Wait -PassThru
             if ($process.ExitCode -ne 0) { throw "Uninstaller failed: $($process.ExitCode)" }
             if (Test-Path (Join-Path $install "org.example.gallerytest.exe")) { throw "Application was not removed" }
           } finally {
-            Remove-Item -LiteralPath $certificate.PSPath -Force
+            try {
+              if ($trusted) { $rootStore.Remove($certificate) }
+            } finally {
+              $rootStore.Close()
+              Remove-Item -LiteralPath $certificate.PSPath -Force
+            }
           }

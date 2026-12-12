@@ -212,10 +212,12 @@ The RFC 3161 timestamp URL is optional; SHA-256 is used for both file and
 timestamp digests. Signing or timestamping warnings fail the build. Add
 `--windows-sign-app` to sign a staged copy of the app before packaging, using
 the same certificate and timestamp settings; the original binary is not
-modified. The NSIS-generated uninstaller is not signed. No private keys or
-passwords are stored in the manifest. Self-signed certificates are suitable
-for testing, not public trust.
+modified. Add `--windows-sign-uninstaller` to sign the NSIS-generated
+uninstaller with the same settings. Since NSIS runs that signing hook through
+a shell, this option only accepts timestamp URLs containing letters, digits,
+`:`, `/`, `.`, `-`, and `_`, and output paths must not contain `%` or `!`.
+No private keys or passwords are stored in the manifest. Self-signed
+certificates are suitable for testing, not public trust.
 
-Not yet done: Windows uninstaller signing, Linux formats other than
-`.deb`, release CI, Lwt runner, streaming channels, and Phase 5 OS capability
-packages.
+Not yet done: Linux formats other than `.deb`, release CI, Lwt runner,
+streaming channels, and Phase 5 OS capability packages.

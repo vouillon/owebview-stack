@@ -37,7 +37,23 @@ let check_executable path =
       then fail "unsupported PE executable"
     with End_of_file -> fail "truncated PE executable")
 
-let script (m : Manifest.t) =
+let uninstaller_signing_command (config : signing) =
+  let config = signing ~thumbprint:config.thumbprint ~timestamp_url:config.timestamp_url in
+  let url_args = match config.timestamp_url with
+    | None -> ""
+    | Some url ->
+        let safe = function
+          | 'a'..'z' | 'A'..'Z' | '0'..'9' | ':' | '/' | '.' | '-' | '_' -> true
+          | _ -> false
+        in
+        if not (String.for_all safe url) then
+          fail "uninstaller signing timestamp URL contains unsupported characters";
+        " /tr " ^ url ^ " /td SHA256"
+  in
+  "!uninstfinalize 'signtool sign /sha1 " ^ config.thumbprint ^
+  " /fd SHA256" ^ url_args ^ " \"%1\"' = 0\n"
+
+let script ?uninstaller_signing (m : Manifest.t) =
   if not (String.is_valid_utf_8 m.name) || String.contains m.name '$' ||
      String.contains m.name '"' then
     fail "Windows app name must be UTF-8 and cannot contain $ or double quotes";
@@ -83,6 +99,7 @@ webview2_ready:
   in
   let functions, webview2_install = webview2_check in
   "\xef\xbb\xbfUnicode true\n" ^
+  (match uninstaller_signing with None -> "" | Some signing -> uninstaller_signing_command signing) ^
   functions ^
   Printf.sprintf "Name \"%s\"\n" m.name ^
   "OutFile \"installer.exe\"\n" ^
@@ -131,8 +148,9 @@ let sign (signing : signing) path =
      | Some url -> [ "/tr"; url; "/td"; "SHA256" ]) in
   Deb.run "signtool" (args @ [ path ])
 
-let package ?signing ?(sign_app = false) ~manifest_path ~output (m : Manifest.t) =
+let package ?signing ?(sign_app = false) ?(sign_uninstaller = false) ~manifest_path ~output (m : Manifest.t) =
   if sign_app && Option.is_none signing then fail "app signing requires a Windows signing certificate";
+  if sign_uninstaller && Option.is_none signing then fail "uninstaller signing requires a Windows signing certificate";
   if not m.windows then fail "manifest requires a windows section";
   if not (Filename.check_suffix output ".exe") then fail "output must end in .exe";
   (match Unix.lstat output with
@@ -150,9 +168,13 @@ let package ?signing ?(sign_app = false) ~manifest_path ~output (m : Manifest.t)
     check_executable path;
     path
   ) m.windows_webview2_bootstrapper in
-  let nsi = script m in
+  let nsi = script ?uninstaller_signing:(if sign_uninstaller then signing else None) m in
   let parent = Filename.dirname output in
   let parent = if Filename.is_relative parent then Filename.concat (Sys.getcwd ()) parent else parent in
+  if sign_uninstaller && String.exists
+       (fun c -> c = '%' || c = '!' || c = '"' || Char.code c < 32 ||
+         (not Sys.win32 && (c = '$' || c = '`' || c = '\\'))) parent then
+    fail "uninstaller signing does not support shell metacharacters in output paths";
   let temp = Filename.temp_dir ~temp_dir:parent ~perms:0o700 ".ocaml-bundle-" "" in
   Fun.protect ~finally:(fun () -> Deb.remove_tree temp) (fun () ->
     let program = Filename.concat temp "program.exe" in
@@ -163,11 +185,21 @@ let package ?signing ?(sign_app = false) ~manifest_path ~output (m : Manifest.t)
     let cwd = Sys.getcwd () in
     Fun.protect ~finally:(fun () -> Unix.chdir cwd) (fun () ->
       Unix.chdir temp;
-      Deb.run "makensis" [ "installer.nsi" ]);
+      if sign_uninstaller then (
+        let is_temp_var entry =
+          let entry = String.uppercase_ascii entry in
+          String.starts_with ~prefix:"TEMP=" entry || String.starts_with ~prefix:"TMP=" entry
+        in
+        let env = Unix.environment () |> Array.to_list |> List.filter (fun e -> not (is_temp_var e)) in
+        let env = Array.of_list (("TEMP=" ^ temp) :: ("TMP=" ^ temp) :: env) in
+        let pid = Unix.create_process_env "makensis" [| "makensis"; "installer.nsi" |] env
+            Unix.stdin Unix.stdout Unix.stderr in
+        if snd (Unix.waitpid [] pid) <> Unix.WEXITED 0 then fail "makensis failed"
+      ) else Deb.run "makensis" [ "installer.nsi" ]);
     let installer = Filename.concat temp "installer.exe" in
     Option.iter (fun signing -> sign signing installer) signing;
     publish installer output)
 
-let build ?signing ?sign_app ~manifest_path ~output m =
+let build ?signing ?sign_app ?sign_uninstaller ~manifest_path ~output m =
   if not Sys.win32 then fail "NSIS packaging requires Windows";
-  package ?signing ?sign_app ~manifest_path ~output m
+  package ?signing ?sign_app ?sign_uninstaller ~manifest_path ~output m
